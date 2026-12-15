@@ -4,11 +4,12 @@ import { ChevronUp, AlertTriangle } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
 import useChat from "../../hooks/useChat";
+import useWebsocketState from "../../hooks/useWebsocketState";
 import InsightPanel from "../insight/InsightPanel";
 import RecentsList from "./RecentsList";
 import ArtifactModal from "../blocks/ArtifactModal";
 import { MAX_CHARACTERS, MAX_QUESTIONS } from "../../types/chat";
-import { wsState, wsActions } from "../../stores/websocketStore";
+import { wsActions } from "../../stores/websocketStore";
 import { insightState } from "../../stores/insightStore";
 import { filtersStore, dateRangeStore } from "../../stores/filterStore";
 import { selectedCensusBlocks } from "../../stores/censusStore";
@@ -207,7 +208,7 @@ const ChatBox = ({
     currentStatus,
   } = useChat();
 
-  const wsSnapshot = useStore(wsState);
+  const wsSnapshot = useWebsocketState();
   const { blocks } = useStore(insightState);
   const filtersValue = useStore(filtersStore);
   const dateRangeValue = useStore(dateRangeStore);

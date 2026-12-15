@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import { copyText } from "../../utils/clipboard";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import {
@@ -23,6 +24,7 @@ const ShareModal = ({
   shareUrl,
   embedUrl,
 }: ShareModalProps) => {
+  const [copyError, setCopyError] = useState("");
   const [copied, setCopied] = useState<"" | "link" | "embed">("");
 
   useEffect(() => {
@@ -33,12 +35,12 @@ const ShareModal = ({
 
   const copyToClipboard = async (value: string, target: "link" | "embed") => {
     if (!value) return;
-    try {
-      await navigator.clipboard.writeText(value);
+    setCopyError("");
+    if (await copyText(value)) {
       setCopied(target);
       window.setTimeout(() => setCopied(""), 1500);
-    } catch (error) {
-      console.error("Failed to copy share URL", error);
+    } else {
+      setCopyError("Copy is unavailable. Select the URL and copy it manually.");
     }
   };
 
@@ -73,6 +75,7 @@ const ShareModal = ({
             </Button>
           </div>
         </div>
+        {copyError && <p role="status" className="text-sm text-muted-foreground">{copyError}</p>}
         <DialogFooter>
           <DialogClose asChild>
             <Button variant="ghost">Close</Button>

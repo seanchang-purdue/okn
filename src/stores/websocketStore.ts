@@ -23,7 +23,7 @@ import type {
   TextInsightBlock,
 } from "../types/insight";
 
-export const wsState = atom({
+export const initialWsState = {
   isConnected: false,
   error: "",
   errorCode: "" as ErrorCode | "",
@@ -39,7 +39,9 @@ export const wsState = atom({
   currentEndpoint: "CHAT" as ModelType,
   updateMap: true,
   currentStatus: null as StatusPayload | null,
-});
+};
+
+export const wsState = atom(initialWsState);
 
 // Narrow derived views — computed() only notifies subscribers when the
 // selected value's identity changes, so components reading just these

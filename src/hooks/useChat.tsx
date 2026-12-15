@@ -1,10 +1,10 @@
 // src/hooks/useChat.ts
-import { useStore } from "@nanostores/react";
+import useWebsocketState from "./useWebsocketState";
 import type { ChatHook } from "../types/chat";
-import { wsState, wsActions } from "../stores/websocketStore";
+import { wsActions } from "../stores/websocketStore";
 
 const useChat = (): ChatHook => {
-  const state = useStore(wsState);
+  const state = useWebsocketState();
 
   return {
     messages: state.messages,

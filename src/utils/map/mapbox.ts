@@ -70,10 +70,14 @@ export const setupMapSources = async (map: mapboxgl.Map) => {
     const fmt = (d: Date) => d.toISOString().slice(0, 10); // YYYY-MM-DD
 
     // Fetch required data (shootings via time-range API, census as static GeoJSON)
+    let heatmapError: string | null = null;
     const [shootingData, censusData] = await Promise.all([
       fetchHeatmapGeoJSON({
         start_date: fmt(threeYearsAgo),
         end_date: fmt(today),
+      }).catch(() => {
+        heatmapError = "Incident data is unavailable. The map has no incident overlay; try again after the database connection is restored.";
+        return { type: "FeatureCollection" as const, features: [] };
       }),
       fetchGeoJSON(endpoints.censusBlocks),
     ]);
@@ -130,7 +134,7 @@ export const setupMapSources = async (map: mapboxgl.Map) => {
       businessesData
     );
 
-    return { shootingData, censusData, resourcesData, businessesData };
+    return { shootingData, censusData, resourcesData, businessesData, heatmapError };
   } catch (error) {
     console.error("Error setting up map sources:", error);
     throw error;

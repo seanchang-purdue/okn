@@ -261,6 +261,7 @@ const ChatMapApp = () => {
     mapContainer,
     map,
     isLoaded,
+    mapDataError,
     toggleCensusLayers,
     censusLayersVisible,
     resourcesLayerVisible,
@@ -570,6 +571,11 @@ const ChatMapApp = () => {
   // resizable map panel on desktop and full-screen behind the sheet on mobile.
   const mapSurface = (
     <div className="relative h-full w-full overflow-hidden">
+          {mapDataError && (
+            <div role="status" className="absolute bottom-24 left-4 right-4 z-20 rounded-md border border-amber-300 bg-amber-50 p-3 text-sm text-amber-900">
+              {mapDataError}
+            </div>
+          )}
           <Map
             mapContainer={mapContainer}
             map={map}
