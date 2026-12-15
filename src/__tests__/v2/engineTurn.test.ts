@@ -184,6 +184,13 @@ describe("the fields of a message", () => {
     expect(finishedPatch({ ...end, depth: "quick" }).checked).toBe(false);
   });
 
+  it("never calls a question back to the reader a checked answer", () => {
+    const asked = traceStatus(trace, status("needs_clarification"), label, 10, true);
+    expect(asked.askedBack).toBe(true);
+    expect(finishedPatch({ ...end, trace: asked })).toMatchObject({ checked: false });
+    expect(finishedPatch({ ...end, trace: asked }).steps?.at(-1)?.state).toBe("done");
+  });
+
   it("never calls an answer checked after the check rejected it once", () => {
     const rejected = traceStatus(trace, status("validation_failed"), label, 10);
     expect(finishedPatch({ ...end, trace: rejected }).checked).toBe(false);

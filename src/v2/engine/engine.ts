@@ -178,6 +178,13 @@ const sync = () => {
   // The answer is over on the last frame of its turn, not when the store
   // stops loading: the store clears that flag before it writes the reply.
   if (wsTurnEnds.get() === turn.endsAtSend) {
+    if (!ws.isConnected) {
+      // The socket that carried the question is gone, so its last frame can
+      // never come. The store reports a loss only while it is loading, and it
+      // stops loading on the reply, before the last frame.
+      end("connection_lost");
+      return;
+    }
     patchAssistant(
       turn.threadId,
       turn.messageId,

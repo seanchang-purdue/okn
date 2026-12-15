@@ -211,6 +211,12 @@ export class WebSocketManager {
     }
 
     if (payload.type === "response.completed") {
+      // The agent ends a clarifying turn like any other, with a flag. It is
+      // reported as the stage the legacy engine uses for the same thing, so a
+      // reader of the status can tell a question back from an answer.
+      if (toRecord(payload.data)?.["clarification"] && this.onStatusUpdate) {
+        this.onStatusUpdate({ stage: "needs_clarification", message: "" });
+      }
       const responsePayload = normalizeAgentResponsePayload(payload.data);
       if (responsePayload) {
         this.handleResponse(responsePayload);

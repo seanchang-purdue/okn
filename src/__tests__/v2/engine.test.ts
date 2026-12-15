@@ -561,3 +561,61 @@ describe("a connection that the reader did not change", () => {
     expect(JSON.stringify(answer(page))).not.toContain("SELECT");
   });
 });
+
+// Two cases from the re-review of the end rule.
+describe("an answer that cannot get its last frame, and a question back", () => {
+  it("ends as a lost connection when the socket closes after the reply and before the last frame", async () => {
+    // The store stops loading on the reply, so its own close handler reports
+    // no loss here. Without this the answer stayed running until Stop.
+    const page = await openPage();
+    page.engine.ask(QUESTION, { depth: "quick" });
+    const legacy = lastSocket();
+    legacy.open();
+    legacy.receive({
+      type: "stream",
+      payload: { task: "chat", chunk: "About 4,500.", messageId: "l1", isComplete: false, sessionId: "s" },
+    });
+    legacy.receive({
+      type: "stream",
+      payload: { task: "chat", chunk: "", messageId: "l1", isComplete: true, sessionId: "s" },
+    });
+    legacy.receive({
+      type: "response",
+      payload: { task: "chat", sessionId: "s", messageId: "l1" },
+    });
+    expect(answer(page).state).toBe("running");
+
+    legacy.readyState = 3;
+    legacy.onclose?.();
+
+    expect(answer(page)).toMatchObject({
+      state: "partial",
+      reason: "connection_lost",
+      text: "About 4,500.",
+    });
+    expect(page.threads.runningMessage(page.threads.threadsStore.get())).toBeNull();
+  });
+
+  it("does not call the agent's clarifying question a checked answer", async () => {
+    const page = await openPage();
+    const socket = lastSocket();
+    page.engine.ask("How many?");
+    socket.receive(event("plan.started", { message: "planning" }));
+    socket.receive(
+      event("block.emitted", {
+        messageId: "srv1",
+        blocks: [{ id: "b1", type: "text", data: { markdown: "Which city do you mean?" } }],
+      })
+    );
+    socket.receive(
+      event("response.completed", { messageId: "srv1", clarification: true })
+    );
+    vi.advanceTimersByTime(2_000);
+
+    expect(answer(page)).toMatchObject({
+      state: "done",
+      checked: false,
+      text: "Which city do you mean?",
+    });
+  });
+});
