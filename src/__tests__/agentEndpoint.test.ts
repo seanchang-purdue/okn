@@ -1,6 +1,9 @@
 import { afterEach, expect, it, vi } from "vitest";
 
-afterEach(() => vi.unstubAllGlobals());
+afterEach(() => {
+  vi.unstubAllGlobals();
+  vi.unstubAllEnvs();
+});
 
 it("switches a busy legacy connection to an idle analyst connection", async () => {
   class MockSocket {
@@ -21,6 +24,8 @@ it("switches a busy legacy connection to an idle analyst connection", async () =
     send() {}
   }
   vi.stubGlobal("WebSocket", MockSocket);
+  // The page opens on the legacy engine only where the agent is not offered.
+  vi.stubEnv("NEXT_PUBLIC_AGENT_ENABLED", "false");
   const { wsState, wsActions } = await import("../stores/websocketStore");
   expect(wsState.get().currentEndpoint).toBe("CHAT");
   wsState.set({
