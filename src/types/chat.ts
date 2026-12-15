@@ -181,6 +181,19 @@ export type TaskType = "chat" | "filter_update" | "census_update";
 /**
  * Stream message payload - for real-time text streaming
  */
+/**
+ * What the agent's completion frame says about the answer it ends. It is the
+ * server's own statement, and for some degraded answers the only one.
+ */
+export interface AgentCompletion {
+  degraded: boolean;
+  degradedReason: string | null;
+  /** The turn ended with a question back to the reader, not with an answer. */
+  clarification: boolean;
+  /** How many problems the server listed: citations, blocks, digits, validation. */
+  problems: number;
+}
+
 export interface StreamPayload {
   task: TaskType;
   chunk: string; // Text chunk (may be single character or multiple words)

@@ -21,6 +21,8 @@ export interface TurnTrace {
   validationFailed: boolean;
   /** The server said it finishes this answer with partial results, and why. */
   degradedReason: string | null;
+  /** The engine asked the reader a question back instead of answering. */
+  askedBack: boolean;
 }
 
 export const emptyTrace = (now: number): TurnTrace => ({
@@ -29,6 +31,7 @@ export const emptyTrace = (now: number): TurnTrace => ({
   stepStartedAt: now,
   validationFailed: false,
   degradedReason: null,
+  askedBack: false,
 });
 
 // The agent sends this stage every 20 s as a heartbeat. It is a step only when
@@ -87,6 +90,7 @@ export function traceStatus(
     degradedReason: degraded
       ? degradedReasonOf(status.message)
       : trace.degradedReason,
+    askedBack: trace.askedBack || stage === "needs_clarification",
   };
 }
 
@@ -137,11 +141,15 @@ export interface TurnEnd {
   failure: PartialReason | null;
   /** The figure opens by itself for this question. */
   figureIsTheAnswer: boolean;
+  /** The server's completion frame says the answer is clean: not degraded, no
+   *  listed problem, and an answer, not a question back. False when the turn
+   *  had no completion frame. */
+  serverClean: boolean;
 }
 
-/** The message fields at the end of an answer. An answer counts as checked
- *  only on the Full depth, with no error, and when the engine's check never
- *  rejected it in this turn. */
+/** The message fields at the end of an answer. "Checked" is a positive
+ *  statement: the Full depth, no error, and the server's completion frame says
+ *  the answer is clean. The status frames can only take it away. */
 export function finishedPatch(end: TurnEnd): Partial<AssistantMessage> {
   const failed = end.failure !== null;
   const trace = closeTrace(end.trace, end.now, failed);
@@ -156,7 +164,12 @@ export function finishedPatch(end: TurnEnd): Partial<AssistantMessage> {
     followUps: failed ? [] : end.parts.followUps,
     steps: trace.steps,
     secs: seconds(end.startedAt, end.now),
-    checked: !failed && end.depth === "full" && !trace.validationFailed,
+    checked:
+      !failed &&
+      end.depth === "full" &&
+      end.serverClean &&
+      !trace.validationFailed &&
+      !trace.askedBack,
     ...(end.failure ? { reason: end.failure } : {}),
   };
 }

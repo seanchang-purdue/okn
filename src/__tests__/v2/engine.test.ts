@@ -367,3 +367,365 @@ describe("stopping and changing the conversation", () => {
     expect(messages(page).filter((m) => m.role === "note")).toHaveLength(1);
   });
 });
+
+// The first review found that the adapter took "the store is not loading" as
+// "the answer is over". The store clears that flag before it writes a reply,
+// and a late status of the answer before could clear it too. The adapter now
+// ends an answer only on the last frame of the turn: a complete status or an
+// error.
+describe("the end of an answer on the Quick depth", () => {
+  const stream = (chunk: string, isComplete = false) => ({
+    type: "stream",
+    payload: { task: "chat", chunk, messageId: "l1", isComplete, sessionId: "s" },
+  });
+  const complete = {
+    type: "status",
+    payload: { stage: "complete", message: "Done!", progress: 100 },
+  };
+  const quickPage = async () => {
+    const page = await openPage();
+    page.engine.ask(QUESTION, { depth: "quick" });
+    const legacy = lastSocket();
+    legacy.open();
+    return { page, legacy };
+  };
+
+  it("keeps the follow-up questions of the server's last response", async () => {
+    const { page, legacy } = await quickPage();
+    legacy.receive(stream("About 4,500."));
+    legacy.receive(stream("", true));
+    legacy.receive({
+      type: "response",
+      payload: {
+        task: "chat",
+        sessionId: "s",
+        messageId: "l1",
+        quick_actions: [
+          { label: "By year", query: "Show it by year" },
+          { label: "Fatal share", query: "What share were fatal?" },
+        ],
+      },
+    });
+    // The reply is written, but the turn is not over before its last frame.
+    expect(answer(page).state).toBe("running");
+    legacy.receive(complete);
+
+    expect(answer(page)).toMatchObject({
+      state: "done",
+      text: "About 4,500.",
+      followUps: ["Show it by year", "What share were fatal?"],
+    });
+  });
+
+  it("shows a reply that arrives only in the response, with no stream", async () => {
+    const { page, legacy } = await quickPage();
+    legacy.receive({
+      type: "response",
+      payload: {
+        task: "chat",
+        sessionId: "s",
+        message: { id: "l1", type: "assistant", content: "Chicago had 4512.", timestamp: 1 },
+      },
+    });
+    legacy.receive(complete);
+
+    expect(answer(page)).toMatchObject({ state: "done", text: "Chicago had 4512." });
+  });
+
+  it("shows the server's clarifying question as the answer", async () => {
+    const { page, legacy } = await quickPage();
+    legacy.receive({
+      type: "status",
+      payload: { stage: "needs_clarification", message: "Which city do you mean?", progress: 100 },
+    });
+    expect(answer(page).state).toBe("running");
+    legacy.receive({
+      type: "response",
+      payload: {
+        task: "chat",
+        sessionId: "s",
+        message: { id: "c1", type: "assistant", content: "Which city do you mean?", timestamp: 1 },
+        quick_actions: [{ label: "Chicago", query: "Chicago" }],
+      },
+    });
+    legacy.receive(complete);
+
+    expect(answer(page)).toMatchObject({
+      state: "done",
+      checked: false,
+      text: "Which city do you mean?",
+      followUps: ["Chicago"],
+    });
+  });
+
+  it("does not end the next answer with a late signal of the answer before", async () => {
+    const { page, legacy } = await quickPage();
+    legacy.receive(stream("First answer."));
+    legacy.receive(stream("", true));
+    legacy.receive(complete);
+    expect(answer(page)).toMatchObject({ state: "done", text: "First answer." });
+
+    vi.advanceTimersByTime(300);
+    page.engine.ask("And in 2022?", { depth: "quick" });
+    expect(chatFrames(legacy)).toHaveLength(2);
+    vi.advanceTimersByTime(5_000);
+    expect(answer(page)).toMatchObject({ state: "running", question: "And in 2022?" });
+
+    legacy.receive({
+      type: "stream",
+      payload: { task: "chat", chunk: "Second answer.", messageId: "l2", isComplete: false, sessionId: "s" },
+    });
+    legacy.receive({
+      type: "stream",
+      payload: { task: "chat", chunk: "", messageId: "l2", isComplete: true, sessionId: "s" },
+    });
+    legacy.receive(complete);
+    expect(answer(page)).toMatchObject({ state: "done", text: "Second answer." });
+  });
+});
+
+describe("a connection that the reader did not change", () => {
+  const finishOne = (page: Page, socket: FakeSocket) => {
+    page.engine.ask(QUESTION);
+    socket.receive(BLOCKS);
+    socket.receive(DELTA);
+    socket.receive(DELTA_END);
+    socket.receive(COMPLETED);
+    vi.advanceTimersByTime(2_000);
+  };
+  const drop = (socket: FakeSocket) => {
+    socket.readyState = 3;
+    socket.onclose?.();
+  };
+
+  it("says that the assistant forgot when the socket drops and comes back", async () => {
+    const page = await openPage();
+    const first = lastSocket();
+    finishOne(page, first);
+
+    drop(first);
+    vi.advanceTimersByTime(60_000);
+    const second = lastSocket();
+    expect(second).not.toBe(first);
+    second.open();
+
+    expect(messages(page).at(-1)).toMatchObject({ role: "note", text: page.RESTART_NOTE });
+    const state = page.threads.threadsStore.get();
+    expect(state.threads[0].ledger.facts).toEqual([]);
+    // Said once for one new connection.
+    expect(messages(page).filter((m) => m.role === "note")).toHaveLength(1);
+  });
+
+  it("puts that note above a question asked while the socket is down", async () => {
+    const page = await openPage();
+    const first = lastSocket();
+    finishOne(page, first);
+    drop(first);
+
+    page.engine.ask("And in 2022?");
+
+    const roles = messages(page).map((m) => m.role);
+    expect(roles.slice(-3)).toEqual(["note", "user", "asst"]);
+    vi.advanceTimersByTime(60_000);
+    const second = lastSocket();
+    second.open();
+    expect(chatFrames(second).map((frame) => frame.content)).toEqual(["And in 2022?"]);
+    expect(messages(page).filter((m) => m.role === "note")).toHaveLength(1);
+  });
+
+  it("names a lost connection as the reason of a partial answer", async () => {
+    const page = await openPage();
+    const socket = lastSocket();
+    page.engine.ask(QUESTION);
+    socket.receive(event("plan.started", { message: "planning" }));
+
+    drop(socket);
+
+    expect(answer(page)).toMatchObject({
+      state: "partial",
+      reason: "connection_lost",
+      checked: false,
+    });
+  });
+
+  it("does not copy the server's error text into the answer", async () => {
+    const page = await openPage();
+    const socket = lastSocket();
+    page.engine.ask(QUESTION);
+    socket.receive({
+      type: "error",
+      payload: { code: "SQL_EXECUTION_FAILED", message: "SELECT * FROM incidents failed", retryable: true },
+    });
+
+    expect(answer(page)).toMatchObject({ state: "partial", reason: "query_failed" });
+    expect(JSON.stringify(answer(page))).not.toContain("SELECT");
+  });
+});
+
+// Two cases from the re-review of the end rule.
+describe("an answer that cannot get its last frame, and a question back", () => {
+  it("ends as a lost connection when the socket closes after the reply and before the last frame", async () => {
+    // The store stops loading on the reply, so its own close handler reports
+    // no loss here. Without this the answer stayed running until Stop.
+    const page = await openPage();
+    page.engine.ask(QUESTION, { depth: "quick" });
+    const legacy = lastSocket();
+    legacy.open();
+    legacy.receive({
+      type: "stream",
+      payload: { task: "chat", chunk: "About 4,500.", messageId: "l1", isComplete: false, sessionId: "s" },
+    });
+    legacy.receive({
+      type: "stream",
+      payload: { task: "chat", chunk: "", messageId: "l1", isComplete: true, sessionId: "s" },
+    });
+    legacy.receive({
+      type: "response",
+      payload: { task: "chat", sessionId: "s", messageId: "l1" },
+    });
+    expect(answer(page).state).toBe("running");
+
+    legacy.readyState = 3;
+    legacy.onclose?.();
+
+    expect(answer(page)).toMatchObject({
+      state: "partial",
+      reason: "connection_lost",
+      text: "About 4,500.",
+    });
+    expect(page.threads.runningMessage(page.threads.threadsStore.get())).toBeNull();
+  });
+
+  it("does not call the agent's clarifying question a checked answer", async () => {
+    const page = await openPage();
+    const socket = lastSocket();
+    page.engine.ask("How many?");
+    socket.receive(event("plan.started", { message: "planning" }));
+    socket.receive(
+      event("block.emitted", {
+        messageId: "srv1",
+        blocks: [{ id: "b1", type: "text", data: { markdown: "Which city do you mean?" } }],
+      })
+    );
+    socket.receive(
+      event("response.completed", { messageId: "srv1", clarification: true })
+    );
+    vi.advanceTimersByTime(2_000);
+
+    expect(answer(page)).toMatchObject({
+      state: "done",
+      checked: false,
+      text: "Which city do you mean?",
+    });
+  });
+});
+
+// The adversary pass: "checked" was decided from side signals. The agent's
+// completion frame is the server's own statement about the answer, and for
+// some degraded answers it is the only one. The rule is now positive: an
+// answer is checked only when that frame says it is clean.
+describe("what the agent's completion says about an answer", () => {
+  const finish = async (completion: Record<string, unknown>) => {
+    const page = await openPage();
+    const socket = lastSocket();
+    page.engine.ask(QUESTION);
+    socket.receive(event("plan.started", { message: "planning" }));
+    socket.receive(BLOCKS);
+    socket.receive(DELTA);
+    socket.receive(DELTA_END);
+    socket.receive(event("response.completed", { messageId: "srv1", ...completion }));
+    vi.advanceTimersByTime(2_000);
+    return page;
+  };
+
+  it("shows an answer the server degraded only in its completion as partial", async () => {
+    // The server withheld the narrative for an uncited number and sent no
+    // partial-results status first.
+    const page = await finish({
+      degraded: true,
+      degraded_reason: "synthesis_digits",
+      digit_problems: ["bare digit"],
+    });
+    expect(answer(page)).toMatchObject({
+      state: "partial",
+      reason: "check_failed",
+      checked: false,
+    });
+    const state = page.threads.threadsStore.get();
+    expect(state.threads[0].ledger.facts).toEqual([]);
+  });
+
+  it.each([
+    ["citation_problems"],
+    ["block_problems"],
+    ["digit_problems"],
+    ["validation_problems"],
+  ])("does not call an answer with %s checked", async (list) => {
+    const page = await finish({ degraded: false, [list]: ["a problem"] });
+    expect(answer(page)).toMatchObject({ state: "done", checked: false });
+  });
+
+  it("calls a clean answer checked", async () => {
+    const page = await finish({
+      degraded: false,
+      citation_problems: [],
+      block_problems: [],
+      digit_problems: [],
+    });
+    expect(answer(page)).toMatchObject({ state: "done", checked: true });
+  });
+
+  it("does not carry one answer's completion to the next answer", async () => {
+    const page = await finish({ degraded: false });
+    expect(answer(page).checked).toBe(true);
+    const socket = lastSocket();
+    page.engine.ask("And in 2022?");
+    socket.receive(event("plan.started", { message: "planning" }));
+    // This turn ends with no completion frame at all.
+    socket.receive({ type: "status", payload: { stage: "complete", message: "Done" } });
+
+    expect(answer(page)).toMatchObject({ state: "done", checked: false });
+  });
+});
+
+describe("a reply the page cannot read", () => {
+  it("ends the answer and keeps the page working", async () => {
+    // One malformed block made the adapter throw inside a store listener;
+    // after that no store on the page told its listeners anything.
+    const page = await openPage();
+    const socket = lastSocket();
+    page.engine.ask(QUESTION);
+    socket.receive(
+      event("block.emitted", {
+        messageId: "srv1",
+        blocks: [{ id: "t1", type: "table", data: { columns: ["a"], rows: [null] } }],
+      })
+    );
+    socket.receive(COMPLETED);
+    vi.advanceTimersByTime(2_000);
+
+    expect(answer(page).state).not.toBe("running");
+    expect(answer(page).checked).toBe(false);
+    let told = 0;
+    const off = page.threads.threadsStore.listen(() => {
+      told += 1;
+    });
+    expect(() => page.engine.stop()).not.toThrow();
+    page.engine.ask("And in 2022?");
+    off();
+    expect(told).toBeGreaterThan(0);
+    expect(chatFrames(socket).map((frame) => frame.content)).toEqual([
+      QUESTION,
+      "And in 2022?",
+    ]);
+  });
+
+  it("treats an error frame with a code and no text as an error", async () => {
+    const page = await openPage();
+    const socket = lastSocket();
+    page.engine.ask(QUESTION);
+    socket.receive({ type: "error", payload: { code: "PROCESSING_ERROR" } });
+
+    expect(answer(page)).toMatchObject({ state: "partial", checked: false });
+  });
+});

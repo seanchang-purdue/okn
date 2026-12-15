@@ -8,6 +8,7 @@ import {
   type ErrorCode,
   type StreamPayload,
   type ResponseBlockPayload,
+  type AgentCompletion,
 } from "../types/chat";
 import type { FilterState } from "../types/filters";
 import { validateMessage, createUserMessage } from "../utils/chat";
@@ -50,6 +51,19 @@ export const wsGeoJSON = computed(wsState, (s) => s.geoJSONData);
 export const wsMapLoading = computed(wsState, (s) => s.mapLoading);
 export const wsMapStatusMessage = computed(wsState, (s) => s.mapStatusMessage);
 export const wsCurrentStatus = computed(wsState, (s) => s.currentStatus);
+
+// The number of turns the server has ended on the chat connection. On both
+// routes the last frame of a turn is a "complete" status or an error, and the
+// store counts it only after it has written everything that frame carries. A
+// reader of this count can tell the end of a turn from the `loading` flag,
+// which the store also clears earlier (before it writes a reply) and for other
+// reasons.
+export const wsTurnEnds = atom(0);
+
+// What the agent's completion frame said about the turn in progress, or null
+// when that turn has had no such frame. A question clears it.
+export const wsAgentCompletion = atom<AgentCompletion | null>(null);
+const countTurnEnd = () => wsTurnEnds.set(wsTurnEnds.get() + 1);
 
 let wsManager: WebSocketManager | null = null;
 
@@ -610,6 +624,7 @@ const createWebSocketManager = (endpoint: ModelType) => {
       pendingInsightBlockId = null;
       structuredResponseMessageIds.clear();
       insightActions.setLoading(false);
+      countTurnEnd();
     },
     (data: GeoJSON.FeatureCollection) => {
       const currentState = wsState.get();
@@ -645,6 +660,7 @@ const createWebSocketManager = (endpoint: ModelType) => {
       });
       if (status.stage === "complete") {
         insightActions.setLoading(false);
+        countTurnEnd();
       }
     },
     (streamPayload: StreamPayload) => {
@@ -672,6 +688,7 @@ const createWebSocketManager = (endpoint: ModelType) => {
         const { loading, mapLoading } = wsState.get();
         return loading || (mapLoading && !mapFilterInFlight);
       },
+      onAgentCompletion: (completion) => wsAgentCompletion.set(completion),
     }
   );
 
@@ -734,6 +751,7 @@ export const wsActions = {
     }
 
     if (currentState.isConnected && wsManager) {
+      wsAgentCompletion.set(null);
       insightActions.setCurrentQuery(message);
       insightActions.setLoading(true);
       appendPendingTextBlock(message);
