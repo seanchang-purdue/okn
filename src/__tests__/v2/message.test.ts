@@ -8,7 +8,7 @@ import type {
   NumberSource,
   ThreadMessage,
 } from "@/v2/contracts";
-import { MessageList, type MessageListProps } from "@/v2/message";
+import { MessageList, StepsLine, type MessageListProps } from "@/v2/message";
 
 const source: NumberSource = {
   id: "fatal_count",
@@ -474,6 +474,41 @@ describe("answer figures", () => {
     expect(html.match(/stroke-dasharray="6 3"/g)).toHaveLength(2);
     expect(html).toMatch(
       /class="keys".*<svg width="22" height="6">.*<\/svg>A.*stroke:var\(--c2\).*<\/svg>B/
+    );
+  });
+});
+
+describe("the steps line of an answer with no linked number", () => {
+  const base = {
+    id: "m1",
+    role: "asst" as const,
+    question: "q",
+    depth: "full" as const,
+    state: "done" as const,
+    at: 0,
+    steps: [{ id: "s1", label: "Building plan", state: "done" as const, secs: 1 }],
+    secs: 1,
+    text: "Philadelphia had 257 incidents.",
+    sources: {},
+    checked: true,
+    notes: [],
+    figure: null,
+    figureOpen: false,
+    figureAuto: false,
+    map: null,
+    followUps: [],
+    stepsOpen: false,
+  };
+  const line = (message: typeof base) =>
+    renderToStaticMarkup(
+      createElement(StepsLine, { message, onToggleSteps: () => {} } as never)
+    );
+
+  it("does not claim a count of checked numbers", () => {
+    expect(line(base)).toContain("Checked by the engine");
+    expect(line(base)).not.toContain("0 number");
+    expect(line({ ...base, checked: false, depth: "quick" as never })).toContain(
+      "Not checked"
     );
   });
 });

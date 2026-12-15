@@ -14,7 +14,15 @@ function workLabel(message: AssistantMessage) {
   const count = Object.keys(message.sources).length;
   const numbers = `${count} number${count === 1 ? "" : "s"}`;
   return (
-    (message.checked ? `Checked ${numbers}` : `${numbers}, not checked`) + scope
+    // An answer with no linked number must not read "Checked 0 numbers": the
+    // prose may still state a number that the server did not link.
+    (count === 0
+      ? message.checked
+        ? "Checked by the engine"
+        : "Not checked"
+      : message.checked
+        ? `Checked ${numbers}`
+        : `${numbers}, not checked`) + scope
   );
 }
 
