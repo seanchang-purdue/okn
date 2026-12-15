@@ -14,7 +14,7 @@ import { validateMessage, createUserMessage } from "../utils/chat";
 import { selectedCensusBlocks } from "./censusStore";
 import { filtersStore, dateRangeStore } from "./filterStore";
 import type { ModelType } from "../config/ws";
-import { DEFAULT_MODEL, getWsUrl } from "../config/ws";
+import { DEFAULT_MODEL, MAP_FILTER_MODEL, getWsUrl } from "../config/ws";
 import { insightActions, insightState } from "./insightStore";
 import { queryModeStore } from "./chatLayoutStore";
 import type {
@@ -52,6 +52,88 @@ export const wsMapStatusMessage = computed(wsState, (s) => s.mapStatusMessage);
 export const wsCurrentStatus = computed(wsState, (s) => s.currentStatus);
 
 let wsManager: WebSocketManager | null = null;
+
+// Map filter updates. The engine's own connection carries them when its route
+// answers them. For every other engine they go on a connection of their own to
+// the route that does, opened at the first update.
+let mapFilterManager: WebSocketManager | null = null;
+// The newest filters, held until that connection is open.
+let waitingMapFilters: FilterState | null = null;
+// True from an update sent on that connection until its points, its last
+// status or its error arrive. A chat turn must not end the map's wait then.
+let mapFilterInFlight = false;
+
+const engineCarriesMapFilters = () =>
+  wsState.get().currentEndpoint === MAP_FILTER_MODEL;
+
+/** The map's loading state after an event on the chat connection. */
+const mapWaitAfterChatEvent = (state: typeof initialWsState) =>
+  mapFilterInFlight
+    ? { mapLoading: state.mapLoading, mapStatusMessage: state.mapStatusMessage }
+    : { mapLoading: false, mapStatusMessage: "" };
+
+const closeMapFilterChannel = () => {
+  waitingMapFilters = null;
+  mapFilterInFlight = false;
+  mapFilterManager?.close();
+  mapFilterManager = null;
+};
+
+const openMapFilterChannel = (): WebSocketManager => {
+  const manager = new WebSocketManager(
+    getWsUrl(MAP_FILTER_MODEL),
+    // No conversation runs on this connection.
+    () => {},
+    (connected: boolean) => {
+      if (connected && waitingMapFilters) {
+        const filters = waitingMapFilters;
+        waitingMapFilters = null;
+        manager.sendFilterUpdate(filters);
+      }
+    },
+    (error: string, code?: string, retryable?: boolean) => {
+      // The reader sees this update fail, so it must not run later by itself
+      // when the connection comes back.
+      waitingMapFilters = null;
+      mapFilterInFlight = false;
+      wsState.set({
+        ...wsState.get(),
+        error,
+        errorCode: (code as ErrorCode) || "",
+        retryable: retryable || false,
+        mapLoading: false,
+        mapStatusMessage: "",
+      });
+    },
+    (data: GeoJSON.FeatureCollection) => {
+      mapFilterInFlight = false;
+      wsState.set({
+        ...wsState.get(),
+        geoJSONData: data,
+        mapLoading: false,
+        mapStatusMessage: "",
+      });
+    },
+    (status: StatusPayload) => {
+      if (!mapFilterInFlight) return;
+      const currentState = wsState.get();
+      if (status.stage === "complete") {
+        mapFilterInFlight = false;
+        wsState.set({ ...currentState, mapLoading: false, mapStatusMessage: "" });
+        return;
+      }
+      wsState.set({
+        ...currentState,
+        mapStatusMessage: status.message || currentState.mapStatusMessage,
+      });
+    },
+    undefined,
+    undefined,
+    { hasPendingRequest: () => mapFilterInFlight }
+  );
+  manager.connect();
+  return manager;
+};
 let pendingInsightBlockId: string | null = null;
 const structuredResponseMessageIds = new Set<string>();
 
@@ -511,8 +593,7 @@ const createWebSocketManager = (endpoint: ModelType) => {
         errorCode: (code as ErrorCode) || "",
         retryable: retryable || false,
         loading: false,
-        mapLoading: false,
-        mapStatusMessage: "",
+        ...mapWaitAfterChatEvent(currentState),
         currentStatus: null,
       });
       if (pendingInsightBlockId) {
@@ -589,7 +670,7 @@ const createWebSocketManager = (endpoint: ModelType) => {
       // A chat reply or a map (filter) update the UI is still waiting on.
       hasPendingRequest: () => {
         const { loading, mapLoading } = wsState.get();
-        return loading || mapLoading;
+        return loading || (mapLoading && !mapFilterInFlight);
       },
     }
   );
@@ -631,6 +712,7 @@ export const wsActions = {
       streamFlushTimer = null;
     }
     insightActions.clearBlocks();
+    closeMapFilterChannel();
     createWebSocketManager(endpoint);
   },
 
@@ -667,8 +749,7 @@ export const wsActions = {
         // Clear any lingering clarification status so the indicator resets
         // before the backend sends the first status of the new request.
         currentStatus: null,
-        mapLoading: false,
-        mapStatusMessage: "",
+        ...mapWaitAfterChatEvent(currentState),
         messages: [...currentState.messages, createUserMessage(message)],
         remainingQuestions: currentState.remainingQuestions - 1,
       });
@@ -688,14 +769,28 @@ export const wsActions = {
 
   updateFilters: (filters: FilterState) => {
     const currentState = wsState.get();
-    if (currentState.isConnected && wsManager) {
-      wsState.set({
-        ...currentState,
-        currentFilters: filters,
-        mapLoading: true,
-        mapStatusMessage: "Updating map...",
-      });
-      wsManager.sendFilterUpdate(filters);
+    const waiting = {
+      ...currentState,
+      currentFilters: filters,
+      mapLoading: true,
+      mapStatusMessage: "Updating map...",
+    };
+    if (engineCarriesMapFilters()) {
+      if (currentState.isConnected && wsManager) {
+        wsState.set(waiting);
+        wsManager.sendFilterUpdate(filters);
+      }
+      return;
+    }
+    wsState.set(waiting);
+    mapFilterInFlight = true;
+    if (mapFilterManager?.isConnected) {
+      mapFilterManager.sendFilterUpdate(filters);
+      return;
+    }
+    waitingMapFilters = filters;
+    if (!mapFilterManager) {
+      mapFilterManager = openMapFilterChannel();
     }
   },
 
