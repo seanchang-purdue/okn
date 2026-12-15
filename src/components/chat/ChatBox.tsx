@@ -11,7 +11,12 @@ import ArtifactModal from "../blocks/ArtifactModal";
 import { MAX_CHARACTERS, MAX_QUESTIONS } from "../../types/chat";
 import { wsActions } from "../../stores/websocketStore";
 import { insightState } from "../../stores/insightStore";
-import { filtersStore, dateRangeStore } from "../../stores/filterStore";
+import {
+  DEFAULT_FILTER_VALUES,
+  filtersStore,
+  dateRangeStore,
+} from "../../stores/filterStore";
+import usePersistedStore from "../../hooks/usePersistedStore";
 import { selectedCensusBlocks } from "../../stores/censusStore";
 import AgentStepsPanel from "../status/AgentStepsPanel";
 import StatusIndicator from "../status/StatusIndicator";
@@ -62,6 +67,8 @@ const extractDateToken = (value: unknown): string | null => {
   }
   return null;
 };
+
+const NO_CENSUS_BLOCKS: string[] = [];
 
 const buildDateLabel = (dateRangeValue: unknown) => {
   if (!dateRangeValue || typeof dateRangeValue !== "object") {
@@ -210,9 +217,11 @@ const ChatBox = ({
 
   const wsSnapshot = useWebsocketState();
   const { blocks } = useStore(insightState);
-  const filtersValue = useStore(filtersStore);
-  const dateRangeValue = useStore(dateRangeStore);
-  const censusBlocks = useStore(selectedCensusBlocks);
+  // These three come from localStorage. The scope line shows them, so the first
+  // client render must use what the server used (see usePersistedStore).
+  const filtersValue = usePersistedStore(filtersStore, DEFAULT_FILTER_VALUES);
+  const dateRangeValue = usePersistedStore(dateRangeStore, null);
+  const censusBlocks = usePersistedStore(selectedCensusBlocks, NO_CENSUS_BLOCKS);
 
   const [draft, setDraft] = useState("");
   const [panelExpanded, setPanelExpanded] = useState(true);
