@@ -8,7 +8,7 @@ import type {
 } from "../../types/insight";
 import type { Figure, MapScope, Note, NumberSource, PartialReason } from "../contracts";
 import { answerText, noteText } from "./citations";
-import { prose, safeParams, safeText, takeTable } from "./content";
+import { safeParams, safeText, takeTable } from "./content";
 import { chartFigure, chooseFigure, comparisonFigure, tableFigure } from "./figures";
 
 export { measureName } from "./content";
@@ -106,17 +106,18 @@ export function answerFromBlocks(blocks: InsightBlock[], question: string): Answ
   // text. An answer with no typed figure draws the first such table as its
   // figure. Text with citation bindings or stat blocks stays whole, because
   // its numbers become chips in the text.
+  const written = new Map<TextInsightBlock, string>();
   if (!chart && !table && !stats.length && !texts.some(hasBindings)) {
-    for (const [index, block] of texts.entries()) {
-      const { rest, table: written } = takeTable(block.data.markdown);
-      if (!written) continue;
-      texts[index] = { ...block, data: { ...block.data, markdown: rest } };
-      table = { kind: "table", title: "", ...written };
+    for (const block of texts) {
+      const taken = takeTable(block.data.markdown);
+      written.set(block, taken.text);
+      if (!taken.table) continue;
+      table = { kind: "table", title: "", ...taken.table };
       break;
     }
   }
   return {
-    ...answerText(texts, stats),
+    ...answerText(texts, stats, written),
     notes,
     figure: chooseFigure(question, chart, table),
     map,
@@ -125,9 +126,9 @@ export function answerFromBlocks(blocks: InsightBlock[], question: string): Answ
 }
 
 export function answerFromLegacy(message: Message): AnswerParts {
-  const { rest, table } = takeTable(message.content);
+  const { text, table } = takeTable(message.content);
   return {
-    text: prose(rest),
+    text,
     sources: {},
     notes: [],
     // The legacy route gives its table no caption.
