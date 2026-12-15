@@ -51,6 +51,15 @@ export const wsMapLoading = computed(wsState, (s) => s.mapLoading);
 export const wsMapStatusMessage = computed(wsState, (s) => s.mapStatusMessage);
 export const wsCurrentStatus = computed(wsState, (s) => s.currentStatus);
 
+// The number of turns the server has ended on the chat connection. On both
+// routes the last frame of a turn is a "complete" status or an error, and the
+// store counts it only after it has written everything that frame carries. A
+// reader of this count can tell the end of a turn from the `loading` flag,
+// which the store also clears earlier (before it writes a reply) and for other
+// reasons.
+export const wsTurnEnds = atom(0);
+const countTurnEnd = () => wsTurnEnds.set(wsTurnEnds.get() + 1);
+
 let wsManager: WebSocketManager | null = null;
 
 // Map filter updates. The engine's own connection carries them when its route
@@ -610,6 +619,7 @@ const createWebSocketManager = (endpoint: ModelType) => {
       pendingInsightBlockId = null;
       structuredResponseMessageIds.clear();
       insightActions.setLoading(false);
+      countTurnEnd();
     },
     (data: GeoJSON.FeatureCollection) => {
       const currentState = wsState.get();
@@ -645,6 +655,7 @@ const createWebSocketManager = (endpoint: ModelType) => {
       });
       if (status.stage === "complete") {
         insightActions.setLoading(false);
+        countTurnEnd();
       }
     },
     (streamPayload: StreamPayload) => {

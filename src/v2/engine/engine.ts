@@ -12,7 +12,12 @@ import { getStageInfo } from "../../components/status/StatusIndicator";
 import type { ModelType } from "../../config/ws";
 import { insightState } from "../../stores/insightStore";
 import { mapActionActions } from "../../stores/mapActionStore";
-import { wsActions, wsState } from "../../stores/websocketStore";
+import {
+  wsActions,
+  wsState,
+  wsTurnEnds,
+} from "../../stores/websocketStore";
+import { CONNECTION_LOST_MESSAGE } from "../../utils/websocket";
 import { answerFromBlocks, figureOpens, partialReason } from "../answer";
 import type {
   AssistantMessage,
@@ -57,6 +62,9 @@ interface ActiveTurn {
   phase: "waiting" | "sending" | "sent";
   /** The socket store's count of questions when this one was sent. */
   turn: number;
+  /** The store's count of ended turns when this question was sent. The answer
+   *  is over when the count is higher. */
+  endsAtSend: number;
 }
 
 let active: ActiveTurn | null = null;
@@ -65,6 +73,8 @@ let stopListening: (() => void) | null = null;
 // updates; between them the state still says "connected" for the socket that
 // is being closed, and a question sent then would go to the old route.
 let changingConnection = false;
+// The connection state at the last look, to see a socket that came back.
+let wasConnected = false;
 
 export const connectionState = atom<ConnectionState>("connecting");
 /** The message whose scope the map shows now, or null. */
@@ -81,7 +91,10 @@ const partsNow = (turn: ActiveTurn) => {
   );
 };
 
-const end = (failure: PartialReason | null, fallbackText = "") => {
+/** End the answer in progress. `refusal` is the socket store's own reason for
+ *  not sending the question; the server's error text is never copied into a
+ *  message. */
+const end = (failure: PartialReason | null, refusal = "") => {
   if (!active) return;
   const turn = active;
   active = null;
@@ -98,7 +111,7 @@ const end = (failure: PartialReason | null, fallbackText = "") => {
   });
   patchAssistant(turn.threadId, turn.messageId, {
     ...patch,
-    text: patch.text || fallbackText,
+    text: patch.text || refusal,
   });
   finishAssistant(
     turn.threadId,
@@ -114,6 +127,7 @@ const end = (failure: PartialReason | null, fallbackText = "") => {
 
 const send = (turn: ActiveTurn) => {
   turn.phase = "sending";
+  turn.endsAtSend = wsTurnEnds.get();
   wsActions.sendMessage(turn.question);
   turn.turn = insightState.get().turn;
   turn.phase = "sent";
@@ -137,6 +151,10 @@ const sync = () => {
   connectionState.set(
     ws.isConnected ? "connected" : noNetwork ? "offline" : "connecting"
   );
+  // Every new connection is a new conversation on the server, also one that
+  // opened by itself after a drop.
+  if (ws.isConnected && !wasConnected) markConversationRestart();
+  wasConnected = ws.isConnected;
   if (!active) return;
   const turn = active;
 
@@ -157,7 +175,9 @@ const sync = () => {
     turn.depth === "full"
   );
 
-  if (ws.loading) {
+  // The answer is over on the last frame of its turn, not when the store
+  // stops loading: the store clears that flag before it writes the reply.
+  if (wsTurnEnds.get() === turn.endsAtSend) {
     patchAssistant(
       turn.threadId,
       turn.messageId,
@@ -166,7 +186,11 @@ const sync = () => {
     return;
   }
   if (ws.error) {
-    end(partialReason(ws.errorCode || undefined), ws.error);
+    end(
+      ws.error === CONNECTION_LOST_MESSAGE
+        ? "connection_lost"
+        : partialReason(ws.errorCode || undefined)
+    );
     return;
   }
   // The server finished, but said first that the result is partial.
@@ -182,10 +206,12 @@ export function startEngine(): () => void {
   if (stopListening) return stopListening;
   const offWs = wsState.listen(sync);
   const offInsight = insightState.listen(sync);
+  const offEnds = wsTurnEnds.listen(sync);
   sync();
   stopListening = () => {
     offWs();
     offInsight();
+    offEnds();
     stopListening = null;
   };
   return stopListening;
@@ -250,9 +276,11 @@ export const engine: EngineActions = {
     if (!text || active || runningMessage(threadsStore.get())) return;
     const depth = options.depth ?? threadsStore.get().depth;
     const route = ROUTE_OF_DEPTH[depth];
-    const changesRoute = wsState.get().currentEndpoint !== route;
-    // The note goes above the question it applies to.
-    if (changesRoute) markConversationRestart();
+    const ws = wsState.get();
+    const changesRoute = ws.currentEndpoint !== route;
+    // The question will go out on a new connection when the route changes or
+    // the socket is down. The note goes above the question it applies to.
+    if (changesRoute || !ws.isConnected) markConversationRestart();
     const ids = addQuestion(text, depth);
     const now = Date.now();
     active = {
@@ -264,6 +292,7 @@ export const engine: EngineActions = {
       trace: emptyTrace(now),
       phase: "waiting",
       turn: -1,
+      endsAtSend: -1,
     };
     if (changesRoute) {
       // Another route means another connection. The question waits in `active`

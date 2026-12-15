@@ -27,7 +27,7 @@ import type {
 const RECONNECT_BASE_DELAY_MS = 1_000;
 const RECONNECT_MAX_DELAY_MS = 30_000;
 
-const CONNECTION_LOST_MESSAGE =
+export const CONNECTION_LOST_MESSAGE =
   "Connection to the server was lost. Please try again.";
 
 export interface WebSocketManagerOptions {
@@ -232,16 +232,11 @@ export class WebSocketManager {
   }
 
   private handleStatus(payload: StatusPayload): void {
-    // Update status UI
+    // One report for one frame. The store clears the status line at once on
+    // "complete"; a second report a moment later would end the wait of
+    // whatever the reader started in between.
     if (this.onStatusUpdate) {
       this.onStatusUpdate(payload);
-    }
-
-    // Clear status when complete
-    if (payload.stage === "complete" && this.onStatusUpdate) {
-      setTimeout(() => {
-        this.onStatusUpdate!(payload);
-      }, 1000);
     }
   }
 
