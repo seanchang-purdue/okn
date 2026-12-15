@@ -435,4 +435,42 @@ describe("the order of an agent answer", () => {
     const summary = blocks.find((b) => b.id === "m1");
     expect(summary?.type === "text" && summary.data.markdown).toBe("Chicago had the highest rate: 23.93%.");
   });
+
+  // Found in review 2026-12-14. An answer with no caveats has no text block in its
+  // structure, so the placeholder of the question stays FIRST and the summary fills
+  // it. Asked twice, the same question gave: summary 1, summary 2, figures 1, figures 2.
+  it("keeps two answers to the same question apart when the summary fills the placeholder", async () => {
+    vi.stubGlobal("window", new EventTarget());
+    const { wsActions } = await import("../stores/websocketStore");
+    const { insightState } = await import("../stores/insightStore");
+    const { orderAnswerBlocks } = await import("../utils/answerText");
+    latestSocket().serverOpen();
+    const event = (type: string, data: unknown) =>
+      latestSocket().serverSend({ type: "event", payload: { type, data } });
+
+    for (const turn of ["1", "2"]) {
+      wsActions.sendMessage("How many shooting incidents were recorded in Chicago in 2021?");
+      event("block.emitted", {
+        messageId: `m${turn}`,
+        blocks: [
+          { id: `row-${turn}`, type: "row", data: { children: [
+            { id: `stat-${turn}`, type: "stat", data: { label: "Incidents", value: 4512 } },
+          ] } },
+          { id: `follow-${turn}`, type: "follow-up", data: { suggestions: [{ label: "Next", query: "Next?" }] } },
+        ],
+      });
+      event("block.stream.delta", { messageId: `m${turn}`, delta: `Answer ${turn}.`, isComplete: false });
+      event("block.stream.delta", { messageId: `m${turn}`, delta: "", isComplete: true });
+      event("response.completed", { messageId: `m${turn}`, degraded: false });
+      await vi.advanceTimersByTimeAsync(100);
+    }
+
+    const blocks = insightState.get().blocks;
+    expect(blocks.map((b) => b.id)).toEqual(["m1", "row-1", "follow-1", "m2", "row-2", "follow-2"]);
+    expect(blocks.map((b) => b.turn)).toEqual([1, 1, 1, 2, 2, 2]);
+    expect(blocks.filter((b) => b.summary).map((b) => b.id)).toEqual(["m1", "m2"]);
+    expect(orderAnswerBlocks(blocks).map((b) => b.id)).toEqual([
+      "m1", "row-1", "follow-1", "m2", "row-2", "follow-2",
+    ]);
+  });
 });

@@ -6,6 +6,7 @@ const initialState: InsightState = {
   blocks: [],
   loading: false,
   currentQuery: null,
+  turn: 0,
 };
 
 export const insightState = atom<InsightState>(initialState);
@@ -91,7 +92,7 @@ export const insightActions = {
     const current = insightState.get();
     insightState.set({
       ...current,
-      blocks: [...current.blocks, block],
+      blocks: [...current.blocks, { ...block, turn: block.turn ?? current.turn }],
     });
 
     // Fire map-action side effects for the block itself AND any map-action
@@ -155,9 +156,12 @@ export const insightActions = {
 
   setCurrentQuery: (query: string | null) => {
     const current = insightState.get();
+    // A question starts a turn. Every block added until the next question belongs
+    // to it, which is how the renderer keeps two answers apart.
     insightState.set({
       ...current,
       currentQuery: query,
+      turn: query === null ? current.turn : current.turn + 1,
     });
   },
 };

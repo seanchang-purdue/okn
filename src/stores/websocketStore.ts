@@ -101,6 +101,8 @@ const appendPendingTextBlock = (query: string) => {
     timestamp: Date.now(),
     streaming: true,
     query,
+    // When this block stays, the answer's summary fills it.
+    summary: true,
   });
 };
 
@@ -260,6 +262,7 @@ const finalizeTextInsightBlock = (message: Message) => {
         streaming: false,
         timestamp: message.timestamp || Date.now(),
         query: pendingBlock.query ?? insightState.get().currentQuery ?? undefined,
+        summary: true,
       } as Partial<InsightBlock>);
       pendingInsightBlockId = null;
       return;

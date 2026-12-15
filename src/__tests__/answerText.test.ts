@@ -1,3 +1,4 @@
+import { readFileSync } from "node:fs";
 import { expect, it } from "vitest";
 import { createElement } from "react";
 import { renderToString } from "react-dom/server";
@@ -27,6 +28,32 @@ it("writes a number the way the answer sentence writes it", () => {
   expect(formatValue(0)).toBe("0");
 });
 
+it("rounds half up on the written decimal, as the backend does", () => {
+  // Number.toFixed rounds the binary value: (2.675).toFixed(2) is "2.67". The backend
+  // rounds the decimal text half up (okn-chatbot display_value), so a stat and the
+  // sentence above it would show two different figures. Found in review 2026-12-14.
+  const cases: Array<[number, string]> = [
+    [1.005, "1.01"], [2.675, "2.68"], [23.485, "23.49"], [0.145, "0.15"], [0.995, "1"],
+    [30.145, "30.15"], [-1.005, "-1.01"], [0.999, "1"], [99.999, "100"], [0.0995, "0.1"],
+    [-0.004567, "-0.0046"], [1234.5, "1234.5"], [1e21, "1000000000000000000000"],
+    [1e-21, "0.000000000000000000001"], [1.5e-7, "0.00000015"], [123456789.125, "123456789.13"],
+  ];
+  for (const [value, text] of cases) expect(formatValue(value), String(value)).toBe(text);
+  expect(formatValue(-0)).toBe("0");
+});
+
+it("writes 300 random numbers exactly as the backend writes them", () => {
+  // displayValueCases.json holds [number, text] pairs. The text is the output of the
+  // backend's display_value (okn-chatbot okn/agent/report.py) for that number. A
+  // one-off run on 20,000 pairs showed no difference (2026-12-15).
+  const cases = JSON.parse(
+    readFileSync(new URL("./displayValueCases.json", import.meta.url), "utf8")
+  ) as Array<[number, string]>;
+  expect(cases.length).toBe(300);
+  const different = cases.filter(([value, text]) => formatValue(value) !== text);
+  expect(different).toEqual([]);
+});
+
 it("never shows a missing value as text like null, NaN or undefined", () => {
   for (const missing of [null, undefined, Number.NaN, Number.POSITIVE_INFINITY, ""]) {
     expect(formatValue(missing)).toBe("–");
@@ -39,6 +66,17 @@ it("writes a stored timestamp as a date", () => {
   expect(formatValue("2010-01-01")).toBe("January 1, 2010");
   expect(formatValue("2025-09-19T13:45:10")).toBe("September 19, 2025, 13:45");
   expect(formatValue("2025-09-19T13:45:10.123+00:00")).toBe("September 19, 2025, 13:45");
+  // Not midnight: the backend shows the time when any of hour, minute, second is set.
+  expect(formatValue("2022-06-01T00:30:00")).toBe("June 1, 2022, 00:30");
+  expect(formatValue("2022-06-01T00:00:30")).toBe("June 1, 2022, 00:00");
+});
+
+it("leaves a string that only looks like a date", () => {
+  for (const text of ["2022-02-30", "2023-02-29", "2022-06-31", "2022-06-01T24:00:00", "2022-06-01T12:60:00",
+                      "2022-00-10", "2022-06-01T12:00:61"]) {
+    expect(formatValue(text)).toBe(text);
+  }
+  expect(formatValue("2024-02-29")).toBe("February 29, 2024");
 });
 
 it("writes a short date where space is tight", () => {
@@ -101,19 +139,39 @@ it("orders each answer of a thread on its own", () => {
 });
 
 it("keeps two answers apart when the same question is asked twice", () => {
-  // Both answers carry the same query text, so the text cannot separate them.
-  // An answer ends with its summary: the next block starts a new answer.
-  const arrival = [
-    block("t1", "table", {}),
-    block("f1", "follow-up", {}),
-    block("s1", "text", { markdown: "first" }, { summary: true }),
-    block("t2", "table", {}),
-    block("analysis_caveats-2", "callout", {}),
-    block("s2", "text", { markdown: "second" }, { summary: true }),
+  // Both answers carry the same query text, and the summary can be the first block
+  // of an answer (it fills the placeholder) or the last (it is appended after the
+  // structure). Only the turn that the store stamps on each block separates them.
+  const firstThenLast = [
+    block("s1", "text", { markdown: "first" }, { summary: true, turn: 1 }),
+    block("t1", "table", {}, { turn: 1 }),
+    block("f1", "follow-up", {}, { turn: 1 }),
+    block("t2", "table", {}, { turn: 2 }),
+    block("analysis_caveats-2", "callout", {}, { turn: 2 }),
+    block("s2", "text", { markdown: "second" }, { summary: true, turn: 2 }),
   ];
-  expect(orderAnswerBlocks(arrival).map((b) => b.id)).toEqual([
+  expect(orderAnswerBlocks(firstThenLast).map((b) => b.id)).toEqual([
     "s1", "t1", "f1", "s2", "t2", "analysis_caveats-2",
   ]);
+  const bothFirst = [
+    block("s1", "text", {}, { summary: true, turn: 1 }),
+    block("r1", "row", {}, { turn: 1 }),
+    block("f1", "follow-up", {}, { turn: 1 }),
+    block("s2", "text", {}, { summary: true, turn: 2 }),
+    block("r2", "row", {}, { turn: 2 }),
+    block("f2", "follow-up", {}, { turn: 2 }),
+  ];
+  expect(orderAnswerBlocks(bothFirst).map((b) => b.id)).toEqual(["s1", "r1", "f1", "s2", "r2", "f2"]);
+});
+
+it("keeps a chart that follows a summary with its own answer", () => {
+  const arrival = [
+    block("s1", "text", {}, { summary: true, turn: 1 }),
+    block("c1", "chart", {}, { turn: 1 }),
+    block("s2", "text", {}, { summary: true, turn: 2 }),
+    block("c2", "chart", {}, { turn: 2 }),
+  ];
+  expect(orderAnswerBlocks(arrival).map((b) => b.id)).toEqual(["s1", "c1", "s2", "c2"]);
 });
 
 it("keeps a body paragraph where the answer put it", () => {
@@ -148,6 +206,15 @@ it("renders a stat with its unit and without a long decimal", () => {
   expect(html).toContain("23.49%");
   expect(html).not.toContain("23.4929");
   expect(html).not.toContain("null");
+  expect(html).not.toContain("–"); // a stat with no delta shows no placeholder for it
+});
+
+it("renders a stat's delta with its sign and label", () => {
+  const html = renderToString(
+    createElement(StatBlock, { data: { label: "Incidents", value: 3606, delta: -906.4567, deltaLabel: "vs 2021" } })
+  );
+  expect(html).toContain("-906.46");
+  expect(html).toContain("vs 2021");
 });
 
 it("renders a table with its caption, readable headings and readable cells", () => {
