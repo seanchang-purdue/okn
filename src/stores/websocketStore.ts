@@ -101,6 +101,8 @@ const appendPendingTextBlock = (query: string) => {
     timestamp: Date.now(),
     streaming: true,
     query,
+    // When this block stays, the answer's summary fills it.
+    summary: true,
   });
 };
 
@@ -260,6 +262,7 @@ const finalizeTextInsightBlock = (message: Message) => {
         streaming: false,
         timestamp: message.timestamp || Date.now(),
         query: pendingBlock.query ?? insightState.get().currentQuery ?? undefined,
+        summary: true,
       } as Partial<InsightBlock>);
       pendingInsightBlockId = null;
       return;
@@ -274,6 +277,7 @@ const finalizeTextInsightBlock = (message: Message) => {
     timestamp: message.timestamp || Date.now(),
     streaming: false,
     query: insightState.get().currentQuery ?? undefined,
+    summary: true,
   });
 };
 
@@ -373,6 +377,7 @@ const applyStreamPayload = (streamPayload: StreamPayload): void => {
         id: streamPayload.messageId,
         data: toTextBlockData(`${pendingBlock.data.markdown}${chunk}`),
         streaming: !streamPayload.isComplete,
+        summary: true,
       } as Partial<InsightBlock>);
     }
     pendingInsightBlockId = null;
@@ -380,6 +385,9 @@ const applyStreamPayload = (streamPayload: StreamPayload): void => {
   }
 
   if (chunk.length > 0 || !streamPayload.isComplete) {
+    // This text arrives on the turn's own message id: it is the answer's summary.
+    // The structure of the answer is already in the list, so the mark lets the
+    // renderer show the summary first.
     insightActions.appendBlock({
       id: streamPayload.messageId,
       type: "text",
@@ -387,6 +395,7 @@ const applyStreamPayload = (streamPayload: StreamPayload): void => {
       timestamp: Date.now(),
       streaming: !streamPayload.isComplete,
       query: insightState.get().currentQuery ?? undefined,
+      summary: true,
     });
   }
 };

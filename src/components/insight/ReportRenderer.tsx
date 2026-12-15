@@ -14,6 +14,7 @@ import FollowUpBlock from "../blocks/FollowUpBlock";
 import CalloutBlock from "../blocks/CalloutBlock";
 import SectionBlock from "../blocks/SectionBlock";
 import RowBlock from "../blocks/RowBlock";
+import { orderAnswerBlocks } from "../../utils/answerText";
 
 interface ReportRendererProps {
   blocks: InsightBlock[];
@@ -131,23 +132,7 @@ const ReportRenderer = ({
   let previousQuery: string | undefined;
   const pieces: ReactNode[] = [];
 
-  // Structure arrives before the summary; present the answer ahead of caveats.
-  const ordered: InsightBlock[] = [];
-  let deferred: InsightBlock[] = [];
-  let groupQuery: string | undefined;
-  for (const block of blocks) {
-    if (block.query && groupQuery && block.query !== groupQuery) {
-      ordered.push(...deferred);
-      deferred = [];
-    }
-    if (block.query) groupQuery = block.query;
-    if (block.id.startsWith("analysis_caveats") || block.type === "follow-up") {
-      deferred.push(block);
-    } else {
-      ordered.push(block);
-    }
-  }
-  ordered.push(...deferred);
+  const ordered = orderAnswerBlocks(blocks);
 
   for (const block of ordered) {
     if (block.query && block.query !== previousQuery) {
