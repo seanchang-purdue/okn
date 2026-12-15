@@ -2,7 +2,7 @@
 
 import { Suspense } from "react";
 import { useSearchParams } from "next/navigation";
-import ChatMapApp from "../components/core/ChatMapApp";
+import OknApp from "../v2/app/OknApp";
 import EmbedNotice from "../components/share/EmbedNotice";
 
 const HomeContent = () => {
@@ -13,7 +13,7 @@ const HomeContent = () => {
     <div className="flex flex-col h-screen overflow-hidden bg-background transition duration-200">
       {isEmbedMode && <EmbedNotice />}
       <main className="flex-1 overflow-hidden flex flex-col justify-end">
-        <ChatMapApp />
+        <OknApp />
       </main>
     </div>
   );

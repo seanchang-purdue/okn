@@ -37,12 +37,13 @@ export interface TextBlockData {
   markdown: string;
 }
 
+// The backend sends null, not an absent key, for a part a stat does not have.
 export interface StatBlockData {
   label: string;
-  value: string | number;
-  delta?: number;
-  deltaLabel?: string;
-  unit?: string;
+  value: string | number | null;
+  delta?: number | null;
+  deltaLabel?: string | null;
+  unit?: string | null;
 }
 
 export type ChartKind =
@@ -71,7 +72,7 @@ export interface ChartBlockData {
 export interface TableBlockData {
   columns: string[];
   rows: unknown[][];
-  caption?: string;
+  caption?: string | null;
 }
 
 export type CalloutTone = "info" | "warning" | "insight";
@@ -107,7 +108,7 @@ export interface ComparisonBlockData {
 export interface MapActionBlockData {
   action: "flyTo" | "highlight" | "filter" | "toggleLayer";
   params: Record<string, unknown>;
-  description: string;
+  description?: string | null;
 }
 
 export interface SourceBlockData {
@@ -136,6 +137,12 @@ interface InsightBlockBase<TType extends InsightBlockType, TData> {
   role?: TextBlockRole;
   meta?: InsightBlockMeta;
   isArtifact?: boolean; // true only for blocks originating from response artifacts
+  // true for the summary paragraph of an answer. It is shown before the answer's
+  // other blocks, wherever it sits in the list (see orderAnswerBlocks).
+  summary?: boolean;
+  // The question this block answers: the store's count of questions sent when the
+  // block was added. Two answers to the same question text differ only in this.
+  turn?: number;
 }
 
 export type TextInsightBlock = InsightBlockBase<"text", TextBlockData>;
@@ -196,4 +203,6 @@ export interface InsightState {
   blocks: InsightBlock[];
   loading: boolean;
   currentQuery: string | null;
+  // The number of questions sent so far. A new block is stamped with it.
+  turn: number;
 }

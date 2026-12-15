@@ -1,6 +1,7 @@
 "use client";
 
 import { memo, useCallback, useState } from "react";
+import { copyText } from "../../utils/clipboard";
 import { useStore } from "@nanostores/react";
 import {
   Dialog,
@@ -32,20 +33,21 @@ const typeIconKeys: Record<string, BlockTypeKey> = {
 
 function CopyButton({ text, label = "Copy" }: { text: string; label?: string }) {
   const [copied, setCopied] = useState(false);
+  const [copyFailed, setCopyFailed] = useState(false);
 
   const handleCopy = useCallback(async () => {
-    try {
-      await navigator.clipboard.writeText(text);
+    setCopyFailed(false);
+    if (await copyText(text)) {
       setCopied(true);
       setTimeout(() => setCopied(false), 2000);
-    } catch {
-      /* clipboard unavailable */
+    } else {
+      setCopyFailed(true);
     }
   }, [text]);
 
   return (
     <Button type="button" variant="outline" size="sm" onClick={handleCopy}>
-      {copied ? "Copied!" : label}
+      {copied ? "Copied!" : copyFailed ? "Select and copy manually" : label}
     </Button>
   );
 }

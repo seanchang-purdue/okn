@@ -8,13 +8,14 @@ import {
   type ErrorCode,
   type StreamPayload,
   type ResponseBlockPayload,
+  type AgentCompletion,
 } from "../types/chat";
 import type { FilterState } from "../types/filters";
 import { validateMessage, createUserMessage } from "../utils/chat";
 import { selectedCensusBlocks } from "./censusStore";
 import { filtersStore, dateRangeStore } from "./filterStore";
 import type { ModelType } from "../config/ws";
-import { getWsUrl } from "../config/ws";
+import { DEFAULT_MODEL, MAP_FILTER_MODEL, getWsUrl } from "../config/ws";
 import { insightActions, insightState } from "./insightStore";
 import { queryModeStore } from "./chatLayoutStore";
 import type {
@@ -23,7 +24,7 @@ import type {
   TextInsightBlock,
 } from "../types/insight";
 
-export const wsState = atom({
+export const initialWsState = {
   isConnected: false,
   error: "",
   errorCode: "" as ErrorCode | "",
@@ -36,10 +37,12 @@ export const wsState = atom({
   mapStatusMessage: "",
   remainingQuestions: MAX_QUESTIONS,
   currentFilters: {} as FilterState,
-  currentEndpoint: "CHAT" as ModelType,
+  currentEndpoint: DEFAULT_MODEL as ModelType,
   updateMap: true,
   currentStatus: null as StatusPayload | null,
-});
+};
+
+export const wsState = atom(initialWsState);
 
 // Narrow derived views — computed() only notifies subscribers when the
 // selected value's identity changes, so components reading just these
@@ -49,7 +52,102 @@ export const wsMapLoading = computed(wsState, (s) => s.mapLoading);
 export const wsMapStatusMessage = computed(wsState, (s) => s.mapStatusMessage);
 export const wsCurrentStatus = computed(wsState, (s) => s.currentStatus);
 
+// The number of turns the server has ended on the chat connection. On both
+// routes the last frame of a turn is a "complete" status or an error, and the
+// store counts it only after it has written everything that frame carries. A
+// reader of this count can tell the end of a turn from the `loading` flag,
+// which the store also clears earlier (before it writes a reply) and for other
+// reasons.
+export const wsTurnEnds = atom(0);
+
+// What the agent's completion frame said about the turn in progress, or null
+// when that turn has had no such frame. A question clears it.
+export const wsAgentCompletion = atom<AgentCompletion | null>(null);
+const countTurnEnd = () => wsTurnEnds.set(wsTurnEnds.get() + 1);
+
 let wsManager: WebSocketManager | null = null;
+
+// Map filter updates. The engine's own connection carries them when its route
+// answers them. For every other engine they go on a connection of their own to
+// the route that does, opened at the first update.
+let mapFilterManager: WebSocketManager | null = null;
+// The newest filters, held until that connection is open.
+let waitingMapFilters: FilterState | null = null;
+// True from an update sent on that connection until its points, its last
+// status or its error arrive. A chat turn must not end the map's wait then.
+let mapFilterInFlight = false;
+
+const engineCarriesMapFilters = () =>
+  wsState.get().currentEndpoint === MAP_FILTER_MODEL;
+
+/** The map's loading state after an event on the chat connection. */
+const mapWaitAfterChatEvent = (state: typeof initialWsState) =>
+  mapFilterInFlight
+    ? { mapLoading: state.mapLoading, mapStatusMessage: state.mapStatusMessage }
+    : { mapLoading: false, mapStatusMessage: "" };
+
+const closeMapFilterChannel = () => {
+  waitingMapFilters = null;
+  mapFilterInFlight = false;
+  mapFilterManager?.close();
+  mapFilterManager = null;
+};
+
+const openMapFilterChannel = (): WebSocketManager => {
+  const manager = new WebSocketManager(
+    getWsUrl(MAP_FILTER_MODEL),
+    // No conversation runs on this connection.
+    () => {},
+    (connected: boolean) => {
+      if (connected && waitingMapFilters) {
+        const filters = waitingMapFilters;
+        waitingMapFilters = null;
+        manager.sendFilterUpdate(filters);
+      }
+    },
+    (error: string, code?: string, retryable?: boolean) => {
+      // The reader sees this update fail, so it must not run later by itself
+      // when the connection comes back.
+      waitingMapFilters = null;
+      mapFilterInFlight = false;
+      wsState.set({
+        ...wsState.get(),
+        error,
+        errorCode: (code as ErrorCode) || "",
+        retryable: retryable || false,
+        mapLoading: false,
+        mapStatusMessage: "",
+      });
+    },
+    (data: GeoJSON.FeatureCollection) => {
+      mapFilterInFlight = false;
+      wsState.set({
+        ...wsState.get(),
+        geoJSONData: data,
+        mapLoading: false,
+        mapStatusMessage: "",
+      });
+    },
+    (status: StatusPayload) => {
+      if (!mapFilterInFlight) return;
+      const currentState = wsState.get();
+      if (status.stage === "complete") {
+        mapFilterInFlight = false;
+        wsState.set({ ...currentState, mapLoading: false, mapStatusMessage: "" });
+        return;
+      }
+      wsState.set({
+        ...currentState,
+        mapStatusMessage: status.message || currentState.mapStatusMessage,
+      });
+    },
+    undefined,
+    undefined,
+    { hasPendingRequest: () => mapFilterInFlight }
+  );
+  manager.connect();
+  return manager;
+};
 let pendingInsightBlockId: string | null = null;
 const structuredResponseMessageIds = new Set<string>();
 
@@ -99,6 +197,8 @@ const appendPendingTextBlock = (query: string) => {
     timestamp: Date.now(),
     streaming: true,
     query,
+    // When this block stays, the answer's summary fills it.
+    summary: true,
   });
 };
 
@@ -258,6 +358,7 @@ const finalizeTextInsightBlock = (message: Message) => {
         streaming: false,
         timestamp: message.timestamp || Date.now(),
         query: pendingBlock.query ?? insightState.get().currentQuery ?? undefined,
+        summary: true,
       } as Partial<InsightBlock>);
       pendingInsightBlockId = null;
       return;
@@ -272,6 +373,7 @@ const finalizeTextInsightBlock = (message: Message) => {
     timestamp: message.timestamp || Date.now(),
     streaming: false,
     query: insightState.get().currentQuery ?? undefined,
+    summary: true,
   });
 };
 
@@ -371,6 +473,7 @@ const applyStreamPayload = (streamPayload: StreamPayload): void => {
         id: streamPayload.messageId,
         data: toTextBlockData(`${pendingBlock.data.markdown}${chunk}`),
         streaming: !streamPayload.isComplete,
+        summary: true,
       } as Partial<InsightBlock>);
     }
     pendingInsightBlockId = null;
@@ -378,6 +481,9 @@ const applyStreamPayload = (streamPayload: StreamPayload): void => {
   }
 
   if (chunk.length > 0 || !streamPayload.isComplete) {
+    // This text arrives on the turn's own message id: it is the answer's summary.
+    // The structure of the answer is already in the list, so the mark lets the
+    // renderer show the summary first.
     insightActions.appendBlock({
       id: streamPayload.messageId,
       type: "text",
@@ -385,6 +491,7 @@ const applyStreamPayload = (streamPayload: StreamPayload): void => {
       timestamp: Date.now(),
       streaming: !streamPayload.isComplete,
       query: insightState.get().currentQuery ?? undefined,
+      summary: true,
     });
   }
 };
@@ -500,8 +607,7 @@ const createWebSocketManager = (endpoint: ModelType) => {
         errorCode: (code as ErrorCode) || "",
         retryable: retryable || false,
         loading: false,
-        mapLoading: false,
-        mapStatusMessage: "",
+        ...mapWaitAfterChatEvent(currentState),
         currentStatus: null,
       });
       if (pendingInsightBlockId) {
@@ -518,6 +624,7 @@ const createWebSocketManager = (endpoint: ModelType) => {
       pendingInsightBlockId = null;
       structuredResponseMessageIds.clear();
       insightActions.setLoading(false);
+      countTurnEnd();
     },
     (data: GeoJSON.FeatureCollection) => {
       const currentState = wsState.get();
@@ -553,6 +660,7 @@ const createWebSocketManager = (endpoint: ModelType) => {
       });
       if (status.stage === "complete") {
         insightActions.setLoading(false);
+        countTurnEnd();
       }
     },
     (streamPayload: StreamPayload) => {
@@ -578,8 +686,9 @@ const createWebSocketManager = (endpoint: ModelType) => {
       // A chat reply or a map (filter) update the UI is still waiting on.
       hasPendingRequest: () => {
         const { loading, mapLoading } = wsState.get();
-        return loading || mapLoading;
+        return loading || (mapLoading && !mapFilterInFlight);
       },
+      onAgentCompletion: (completion) => wsAgentCompletion.set(completion),
     }
   );
 
@@ -591,7 +700,7 @@ const createWebSocketManager = (endpoint: ModelType) => {
 // client components on the server, where Node's global WebSocket would open
 // (and keep reconnecting) a socket from the server process.
 if (typeof window !== "undefined") {
-  createWebSocketManager("CHAT");
+  createWebSocketManager(DEFAULT_MODEL);
 }
 
 // WebSocket actions
@@ -620,6 +729,7 @@ export const wsActions = {
       streamFlushTimer = null;
     }
     insightActions.clearBlocks();
+    closeMapFilterChannel();
     createWebSocketManager(endpoint);
   },
 
@@ -641,6 +751,7 @@ export const wsActions = {
     }
 
     if (currentState.isConnected && wsManager) {
+      wsAgentCompletion.set(null);
       insightActions.setCurrentQuery(message);
       insightActions.setLoading(true);
       appendPendingTextBlock(message);
@@ -656,8 +767,7 @@ export const wsActions = {
         // Clear any lingering clarification status so the indicator resets
         // before the backend sends the first status of the new request.
         currentStatus: null,
-        mapLoading: false,
-        mapStatusMessage: "",
+        ...mapWaitAfterChatEvent(currentState),
         messages: [...currentState.messages, createUserMessage(message)],
         remainingQuestions: currentState.remainingQuestions - 1,
       });
@@ -677,14 +787,28 @@ export const wsActions = {
 
   updateFilters: (filters: FilterState) => {
     const currentState = wsState.get();
-    if (currentState.isConnected && wsManager) {
-      wsState.set({
-        ...currentState,
-        currentFilters: filters,
-        mapLoading: true,
-        mapStatusMessage: "Updating map...",
-      });
-      wsManager.sendFilterUpdate(filters);
+    const waiting = {
+      ...currentState,
+      currentFilters: filters,
+      mapLoading: true,
+      mapStatusMessage: "Updating map...",
+    };
+    if (engineCarriesMapFilters()) {
+      if (currentState.isConnected && wsManager) {
+        wsState.set(waiting);
+        wsManager.sendFilterUpdate(filters);
+      }
+      return;
+    }
+    wsState.set(waiting);
+    mapFilterInFlight = true;
+    if (mapFilterManager?.isConnected) {
+      mapFilterManager.sendFilterUpdate(filters);
+      return;
+    }
+    waitingMapFilters = filters;
+    if (!mapFilterManager) {
+      mapFilterManager = openMapFilterChannel();
     }
   },
 

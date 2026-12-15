@@ -8,22 +8,23 @@
 git clone <repo_name>
 ```
 
-2. cd into client
+2. cd into the repo
 
 ```bash
-cd client
+cd okn
 ```
 
-3. Install all dependencies
+3. Install all dependencies. Use pnpm: `pnpm-lock.yaml` pins the exact versions, and npm ignores it.
+   This also rebuilds `node_modules` after it was deleted to save disk space.
 
 ```bash
-npm install
+pnpm install --frozen-lockfile
 ```
 
 4. Start running the website
 
 ```bash
-npm run dev
+pnpm dev
 ```
 
 ## 🚀 Project Structure

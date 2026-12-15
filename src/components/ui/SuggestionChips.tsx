@@ -25,7 +25,7 @@ const SuggestionChips = ({
         size="sm"
         onClick={() => onSelect(suggestion.query)}
         disabled={disabled}
-        className="h-auto whitespace-normal text-left font-normal"
+        className="h-auto max-w-full whitespace-normal break-words py-1.5 text-left font-normal"
       >
         {suggestion.label}
       </Button>

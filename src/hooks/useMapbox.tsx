@@ -34,6 +34,7 @@ const useMapbox = (options: MapboxOptions = {}) => {
   const mapInstanceRef = useRef<mapboxgl.Map | null>(null);
   const resourcesDataRef = useRef<GeoJSON.FeatureCollection | null>(null);
   const [isLoaded, setIsLoaded] = useState(false);
+  const [mapDataError, setMapDataError] = useState<string | null>(null);
   const selectedBlocks = useStore(selectedCensusBlocks);
   const [censusLayersVisible, setCensusLayersVisible] = useState(false);
   const [resourcesLayerVisible, setResourcesLayerVisibleState] =
@@ -211,9 +212,10 @@ const useMapbox = (options: MapboxOptions = {}) => {
 
           // Setup sources and layers
           if (mapInstanceRef.current) {
-            const { resourcesData, businessesData } = await setupMapSources(
+            const { resourcesData, businessesData, heatmapError } = await setupMapSources(
               mapInstanceRef.current
             );
+            setMapDataError(heatmapError);
             resourcesDataRef.current = resourcesData;
             businessDataRef.current = businessesData;
             setupMapLayers(mapInstanceRef.current);
@@ -345,6 +347,7 @@ const useMapbox = (options: MapboxOptions = {}) => {
     mapContainer,
     map: mapInstanceRef.current,
     isLoaded,
+    mapDataError,
     toggleCensusLayers,
     censusLayersVisible,
     resourcesLayerVisible,

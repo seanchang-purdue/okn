@@ -1,5 +1,6 @@
 // src/utils/websocket.ts
 import type {
+  AgentCompletion,
   Message,
   WebSocketPayload,
   WSMessage,
@@ -27,7 +28,7 @@ import type {
 const RECONNECT_BASE_DELAY_MS = 1_000;
 const RECONNECT_MAX_DELAY_MS = 30_000;
 
-const CONNECTION_LOST_MESSAGE =
+export const CONNECTION_LOST_MESSAGE =
   "Connection to the server was lost. Please try again.";
 
 export interface WebSocketManagerOptions {
@@ -37,6 +38,9 @@ export interface WebSocketManagerOptions {
    * not wait forever.
    */
   hasPendingRequest?: () => boolean;
+  /** Called with what the agent's completion frame says, before that frame's
+   *  reply and its "complete" status are reported. */
+  onAgentCompletion?: (completion: AgentCompletion) => void;
 }
 
 export class WebSocketManager {
@@ -44,6 +48,7 @@ export class WebSocketManager {
   private reconnectTimer: ReturnType<typeof setTimeout> | null = null;
   private reconnectAttempts = 0;
   private hasPendingRequest: () => boolean;
+  private onAgentCompletion?: (completion: AgentCompletion) => void;
   private url: string;
   private onMessageCallback: (message: Message) => void;
   private onConnectionChange: (status: boolean) => void;
@@ -79,6 +84,7 @@ export class WebSocketManager {
     this.onStreamUpdate = onStreamUpdate;
     this.onBlocksUpdate = onBlocksUpdate;
     this.hasPendingRequest = options.hasPendingRequest ?? (() => false);
+    this.onAgentCompletion = options.onAgentCompletion;
   }
 
   connect(): void {
@@ -211,6 +217,7 @@ export class WebSocketManager {
     }
 
     if (payload.type === "response.completed") {
+      this.onAgentCompletion?.(readAgentCompletion(payload.data));
       const responsePayload = normalizeAgentResponsePayload(payload.data);
       if (responsePayload) {
         this.handleResponse(responsePayload);
@@ -232,16 +239,11 @@ export class WebSocketManager {
   }
 
   private handleStatus(payload: StatusPayload): void {
-    // Update status UI
+    // One report for one frame. The store clears the status line at once on
+    // "complete"; a second report a moment later would end the wait of
+    // whatever the reader started in between.
     if (this.onStatusUpdate) {
       this.onStatusUpdate(payload);
-    }
-
-    // Clear status when complete
-    if (payload.stage === "complete" && this.onStatusUpdate) {
-      setTimeout(() => {
-        this.onStatusUpdate!(payload);
-      }, 1000);
     }
   }
 
@@ -855,6 +857,27 @@ function normalizeAgentErrorPayload(data: unknown): ErrorPayload {
     retryable:
       typeof record["retryable"] === "boolean" ? record["retryable"] : true,
     details: toRecord(record["details"]) ?? undefined,
+  };
+}
+
+const PROBLEM_LISTS = [
+  "citation_problems",
+  "block_problems",
+  "digit_problems",
+  "validation_problems",
+] as const;
+
+function readAgentCompletion(data: unknown): AgentCompletion {
+  const record = toRecord(data) ?? {};
+  const reason = record["degraded_reason"];
+  return {
+    degraded: record["degraded"] === true,
+    degradedReason: typeof reason === "string" && reason ? reason : null,
+    clarification: Boolean(record["clarification"]),
+    problems: PROBLEM_LISTS.reduce((sum, key) => {
+      const list = record[key];
+      return sum + (Array.isArray(list) ? list.length : 0);
+    }, 0),
   };
 }
 

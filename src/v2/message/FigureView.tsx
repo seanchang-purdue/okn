@@ -1,0 +1,316 @@
+"use client";
+
+import { Fragment, type ComponentProps } from "react";
+import type { Figure, FigureSeries } from "../contracts";
+import { Icon } from "../Icon";
+import { Prose } from "./Prose";
+
+type FigureViewProps = Omit<ComponentProps<typeof Prose>, "text"> & {
+  figure: Figure;
+};
+
+const colors = ["var(--c1)", "var(--c2)", "var(--c3)", "var(--c4)"];
+const dashes = ["", "6 3", "2 3", "8 3 2 3"];
+const numbers = new Intl.NumberFormat("en-US");
+const compact = new Intl.NumberFormat("en-US", {
+  notation: "compact",
+  maximumFractionDigits: 1,
+});
+
+function verticalScale(series: FigureSeries[], top: number, bottom: number) {
+  let max = 1;
+  for (const { values } of series) {
+    for (const value of values) {
+      if (value != null && Number.isFinite(value)) max = Math.max(max, value);
+    }
+  }
+  // Aim for three intervals, with tick labels rounded to a multiple of 1, 2 or 5.
+  const magnitude = 10 ** Math.floor(Math.log10(max / 3));
+  const ratio = max / 3 / magnitude;
+  const step =
+    (ratio >= 5 ? 10 : ratio >= 2 ? 5 : ratio >= 1 ? 2 : 1) * magnitude;
+  const ticks = Array.from(
+    { length: Math.floor(max / step + 0.001) + 1 },
+    (_, i) => Number((i * step).toFixed(6))
+  );
+  const limit = Math.max(max, ...ticks);
+  return {
+    ticks,
+    y: (value: number) => top + (bottom - top) * (1 - value / limit),
+  };
+}
+
+function Grid({
+  ticks,
+  y,
+  right,
+}: ReturnType<typeof verticalScale> & { right: number }) {
+  return ticks.map((tick) => (
+    <Fragment key={tick}>
+      <line className="grid" x1={34} x2={right} y1={y(tick)} y2={y(tick)} />
+      <text className="by" x={29} y={y(tick) + 3}>
+        {compact.format(tick)}
+      </text>
+    </Fragment>
+  ));
+}
+
+function Bars({
+  labels,
+  series,
+  title,
+  highlight,
+}: Extract<Figure, { kind: "bars" }>) {
+  const scale = verticalScale(series, 14, 130);
+  const band = (396 - 34) / Math.max(1, labels.length);
+  const width = (band * 0.76) / Math.max(1, series.length);
+  const every = Math.ceil(labels.length / 12);
+  const grouped = series.length > 1;
+  const peak = highlight == null ? null : series[0]?.values[highlight];
+  return (
+    <>
+      <svg className="bars" viewBox="0 0 400 150" role="img" aria-label={title}>
+        <Grid {...scale} right={396} />
+        {labels.map((label, i) => (
+          <Fragment key={i}>
+            {series.map(({ name, values }, j) => {
+              const value = values[i];
+              if (value == null || !Number.isFinite(value)) return null;
+              const x = 34 + i * band + band * 0.12 + j * width;
+              const y = scale.y(value);
+              const marked = !grouped && i === highlight;
+              return (
+                <Fragment key={j}>
+                  <rect
+                    x={x.toFixed(1)}
+                    y={y.toFixed(1)}
+                    width={Math.max(1, width - (grouped ? 1 : 0)).toFixed(1)}
+                    height={Math.max(0, 130 - y).toFixed(1)}
+                    rx="1.5"
+                    style={{ fill: marked ? colors[1] : colors[j % 4] }}
+                  >
+                    <title>{`${label}${grouped ? " " + name : ""}: ${numbers.format(value)}`}</title>
+                  </rect>
+                  {((!grouped && labels.length <= 8) || marked) && (
+                    <text
+                      className="bv"
+                      x={(x + width / 2).toFixed(1)}
+                      y={(y - 4).toFixed(1)}
+                    >
+                      {numbers.format(value)}
+                    </text>
+                  )}
+                </Fragment>
+              );
+            })}
+            {i % every === 0 && (
+              <text
+                className="bx"
+                x={(34 + i * band + band / 2).toFixed(1)}
+                y={144}
+              >
+                {labels.length > 12 && /^\d{4}$/.test(label)
+                  ? "'" + label.slice(2)
+                  : label}
+              </text>
+            )}
+          </Fragment>
+        ))}
+      </svg>
+      {grouped ? (
+        <div className="keys">
+          {series.map(({ name }, j) => (
+            <span className="key" key={j}>
+              <i style={{ background: colors[j % 4] }} />
+              {name}
+            </span>
+          ))}
+        </div>
+      ) : (
+        highlight != null &&
+        labels[highlight] != null &&
+        peak != null &&
+        Number.isFinite(peak) && (
+          <div className="keys">
+            <span className="key">
+              <i style={{ background: colors[1] }} />
+              Peak: {labels[highlight]}, {numbers.format(peak)}
+            </span>
+          </div>
+        )
+      )}
+    </>
+  );
+}
+
+function horizontalScale(labels: string[]) {
+  // Year labels preserve the distance between observations, even across gaps.
+  const years =
+    labels.length > 0 && labels.every((label) => /^\d{4}$/.test(label));
+  const positions = labels.map((label, index) =>
+    years ? Number(label) : index
+  );
+  const first = years ? Math.min(...positions) : 0;
+  const last = years ? Math.max(...positions) : labels.length - 1;
+  const x = (value: number) =>
+    34 + ((392 - 34) * (value - first)) / Math.max(1, last - first);
+  const ticks = [];
+  if (years) {
+    for (let year = Math.ceil(first / 5) * 5; year <= last; year += 5) {
+      ticks.push({ x: x(year), label: String(year) });
+    }
+  } else {
+    for (let i = 0; i < labels.length; i += Math.ceil(labels.length / 12)) {
+      ticks.push({ x: x(i), label: labels[i] });
+    }
+  }
+  return { ticks, positions: positions.map(x) };
+}
+
+function Lines({ labels, series, title }: Extract<Figure, { kind: "lines" }>) {
+  const scale = verticalScale(series, 10, 150);
+  const { ticks, positions } = horizontalScale(labels);
+  return (
+    <>
+      <svg className="bars" viewBox="0 0 400 170" role="img" aria-label={title}>
+        <Grid {...scale} right={392} />
+        {ticks.map((tick, i) => (
+          <text className="bx" x={tick.x} y={164} key={i}>
+            {tick.label}
+          </text>
+        ))}
+        {series.map(({ values }, j) => {
+          // A missing observation must not appear as a zero or connect two runs.
+          type Point = [string, string];
+          const runs: Point[][] = [];
+          let run: Point[] | undefined;
+          positions.forEach((x, i) => {
+            const value = values[i];
+            if (value == null || !Number.isFinite(value)) {
+              run = undefined;
+              return;
+            }
+            if (!run) {
+              run = [];
+              runs.push(run);
+            }
+            run.push([x.toFixed(1), scale.y(value).toFixed(1)]);
+          });
+          return runs.map((points, i) =>
+            points.length === 1 ? (
+              <circle
+                key={i}
+                cx={points[0][0]}
+                cy={points[0][1]}
+                r={2}
+                style={{ fill: colors[j % 4] }}
+              />
+            ) : (
+              <polyline
+                key={i}
+                points={points.join(" ")}
+                style={{ fill: "none", stroke: colors[j % 4], strokeWidth: 2 }}
+                strokeDasharray={dashes[j % 4]}
+              />
+            )
+          );
+        })}
+      </svg>
+      <div className="keys">
+        {series.map(({ name }, j) => (
+          <span className="key" key={j}>
+            <svg width="22" height="6">
+              <line
+                x1="0"
+                y1="3"
+                x2="22"
+                y2="3"
+                style={{ stroke: colors[j % 4], strokeWidth: 2 }}
+                strokeDasharray={dashes[j % 4]}
+              />
+            </svg>
+            {name}
+          </span>
+        ))}
+      </div>
+    </>
+  );
+}
+
+function Table({
+  figure,
+  ...prose
+}: Omit<FigureViewProps, "figure"> & {
+  figure: Extract<Figure, { kind: "table" }>;
+}) {
+  const { columns, rows } = figure;
+  // Tract codes and years identify a row even when they look like measures.
+  const alignment = columns.map((column, k) => {
+    if (/^(tract|year)$/i.test(column)) return "";
+    const numeric = rows.some((row) => {
+      const value = row[k];
+      return (
+        typeof value === "number" ||
+        (typeof value === "string" &&
+          /^(?:\[\[.+\]\]|[+−-]?[\d,]+(?:\.\d+)?%?)$/.test(value))
+      );
+    });
+    return numeric ? "r" : "";
+  });
+  return (
+    <div className="tbl">
+      <table>
+        <thead>
+          <tr>
+            {columns.map((column, k) => (
+              <th className={alignment[k]} key={k}>
+                {column}
+              </th>
+            ))}
+          </tr>
+        </thead>
+        <tbody>
+          {rows.map((row, i) => (
+            <tr key={i}>
+              {row.map((value, k) => (
+                <td key={k} className={alignment[k]}>
+                  <Prose {...prose} text={String(value ?? "")} />
+                </td>
+              ))}
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </div>
+  );
+}
+
+export function FigureView({ figure, ...prose }: FigureViewProps) {
+  if (figure.kind === "table" && prose.message.state === "partial") {
+    if (!figure.rows.length) return null;
+    return (
+      <details className="rows">
+        <summary>
+          <span className="pill warn">
+            <Icon name="alert" size={12} />
+            Unverified
+          </span>{" "}
+          Show the {figure.rows.length} rows of {figure.title}
+        </summary>
+        <Table figure={figure} {...prose} />
+      </details>
+    );
+  }
+  return (
+    <figure className="fig">
+      <figcaption>{figure.title}</figcaption>
+      {figure.kind === "table" ? (
+        <Table figure={figure} {...prose} />
+      ) : figure.kind === "lines" ? (
+        <Lines {...figure} />
+      ) : (
+        <Bars {...figure} />
+      )}
+    </figure>
+  );
+}

@@ -24,7 +24,7 @@ const MapActionBlock = ({ data }: MapActionBlockProps) => {
         >
           <BlockTypeIcon type="map" className="h-3.5 w-3.5" />
         </span>
-        <p className="m-0">Map updated — {data.description}</p>
+        <p className="m-0">{data.description ? `Map updated: ${data.description}` : "Map updated"}</p>
       </div>
     </InsightBlock>
   );
