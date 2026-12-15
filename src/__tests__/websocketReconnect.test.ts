@@ -394,3 +394,45 @@ describe("websocketStore across connection loss", () => {
     expect(wsState.get().currentStatus).toBeNull();
   });
 });
+
+describe("the order of an agent answer", () => {
+  // The frames below have the shape and the order of a recorded agent turn
+  // (okn-demo artifacts/verification/2026-12-14-luna-e2e-answer-text/rep4/agent-a04.jsonl):
+  // the structure first, then the summary on the turn's own message id.
+  it("shows the summary first although it arrives after the figures", async () => {
+    vi.stubGlobal("window", new EventTarget());
+    const { wsActions } = await import("../stores/websocketStore");
+    const { insightState } = await import("../stores/insightStore");
+    const { orderAnswerBlocks } = await import("../utils/answerText");
+    latestSocket().serverOpen();
+    const event = (type: string, data: unknown) =>
+      latestSocket().serverSend({ type: "event", payload: { type, data } });
+
+    wsActions.sendMessage("Which city had the highest fatality rate in 2020?");
+    event("plan.started", { message: "planning" });
+    event("block.emitted", {
+      messageId: "m1",
+      blocks: [
+        { id: "auto-row", type: "row", data: { children: [
+          { id: "auto-stat", type: "stat", data: { label: "Chicago fatality rate, 2020", value: 23.93, unit: "%", delta: null } },
+        ] } },
+        { id: "auto-follow", type: "follow-up", data: { suggestions: [{ label: "Compare", query: "Compare the cities." }] } },
+        { id: "analysis_caveats-m1", type: "callout", data: { tone: "info", title: "Data and analysis caveats", markdown: "A note." } },
+      ],
+    });
+    event("synthesis.started", { message: "synthesizing" });
+    event("block.stream.delta", { messageId: "m1", delta: "Chicago had the highest rate: 23.93%.", isComplete: false });
+    event("block.stream.delta", { messageId: "m1", delta: "", isComplete: true });
+    event("response.completed", { messageId: "m1", degraded: false });
+    await vi.advanceTimersByTimeAsync(100);
+
+    const blocks = insightState.get().blocks;
+    expect(blocks.map((b) => b.id)).toEqual(["auto-row", "auto-follow", "analysis_caveats-m1", "m1"]);
+    expect(blocks.filter((b) => b.summary).map((b) => b.id)).toEqual(["m1"]);
+    expect(orderAnswerBlocks(blocks).map((b) => b.id)).toEqual([
+      "m1", "auto-row", "auto-follow", "analysis_caveats-m1",
+    ]);
+    const summary = blocks.find((b) => b.id === "m1");
+    expect(summary?.type === "text" && summary.data.markdown).toBe("Chicago had the highest rate: 23.93%.");
+  });
+});

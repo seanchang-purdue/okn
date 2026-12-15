@@ -1,6 +1,7 @@
 import { memo } from "react";
 import type { StatBlockData } from "../../types/insight";
 import InsightBlock from "./InsightBlock";
+import { formatValue, statText } from "../../utils/answerText";
 
 interface StatBlockProps {
   data: StatBlockData;
@@ -17,14 +18,14 @@ const StatBlock = ({ data }: StatBlockProps) => {
   return (
     <InsightBlock title={data.label}>
       <div className="flex items-end justify-between gap-3">
-        <div className="text-2xl font-semibold tabular-nums tracking-tight text-foreground">
-          {data.value}
+        <div className="min-w-0 break-words text-2xl font-semibold tabular-nums tracking-tight text-foreground">
+          {statText(data.value, data.unit)}
         </div>
 
-        {typeof data.delta !== "undefined" && (
+        {typeof data.delta === "number" && (
           <div className={`text-xs font-medium tabular-nums ${deltaClass}`}>
             {data.delta > 0 ? "+" : ""}
-            {data.delta}
+            {formatValue(data.delta)}
             {data.deltaLabel ? ` ${data.deltaLabel}` : ""}
           </div>
         )}

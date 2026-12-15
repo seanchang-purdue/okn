@@ -2,6 +2,7 @@ import { memo, useMemo, useState } from "react";
 import { ChevronDown, ChevronUp } from "lucide-react";
 import type { TableBlockData } from "../../types/insight";
 import InsightBlock from "./InsightBlock";
+import { columnLabel, formatValue } from "../../utils/answerText";
 import { Button } from "@/components/ui/button";
 import {
   Table,
@@ -18,13 +19,10 @@ interface TableBlockProps {
 
 type SortDirection = "asc" | "desc";
 
-const toDisplay = (value: unknown): string => {
-  if (value === null || typeof value === "undefined") return "-";
-  if (typeof value === "string" || typeof value === "number") {
-    return String(value);
-  }
-  return JSON.stringify(value);
-};
+// Sorting compares the stored values, so a date column sorts by date and not
+// by the month name that formatValue shows.
+const toDisplay = (value: unknown): string =>
+  value === null || typeof value === "undefined" ? "" : typeof value === "object" ? JSON.stringify(value) : String(value);
 
 const toSortableValue = (value: unknown): string | number => {
   if (typeof value === "number") return value;
@@ -67,20 +65,20 @@ const TableBlock = ({ data }: TableBlockProps) => {
   };
 
   return (
-    <InsightBlock title="Table">
+    <InsightBlock title={data.caption || undefined}>
       <div className="overflow-hidden rounded-lg border border-border">
         <div className="max-h-72 overflow-auto">
           <Table className="tabular-nums">
             <TableHeader className="sticky top-0 z-10 bg-muted">
               <TableRow>
                 {data.columns.map((column, columnIndex) => (
-                  <TableHead key={column} className="font-semibold text-foreground">
+                  <TableHead key={column} className="h-auto whitespace-normal py-2 font-semibold text-foreground">
                     <button
                       type="button"
                       onClick={() => handleSort(columnIndex)}
-                      className="inline-flex items-center gap-1"
+                      className="inline-flex items-center gap-1 text-left"
                     >
-                      <span>{column}</span>
+                      <span>{columnLabel(column)}</span>
                       {sortColumn === columnIndex &&
                         (sortDirection === "asc" ? (
                           <ChevronUp className="size-3 text-muted-foreground" />
@@ -98,9 +96,9 @@ const TableBlock = ({ data }: TableBlockProps) => {
                   {data.columns.map((_, cellIndex) => (
                     <TableCell
                       key={`cell-${rowIndex}-${cellIndex}`}
-                      className="text-muted-foreground"
+                      className="whitespace-normal break-words text-muted-foreground"
                     >
-                      {toDisplay(row[cellIndex])}
+                      {formatValue(row[cellIndex], { compact: true })}
                     </TableCell>
                   ))}
                 </TableRow>
