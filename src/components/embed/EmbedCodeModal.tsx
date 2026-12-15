@@ -1,3 +1,4 @@
+import { copyText } from "../../utils/clipboard";
 import { useEffect, useMemo, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -21,6 +22,7 @@ interface EmbedCodeModalProps {
 const EmbedCodeModal = ({ isOpen, onOpenChange, embedUrl }: EmbedCodeModalProps) => {
   const [width, setWidth] = useState(900);
   const [height, setHeight] = useState(600);
+  const [copyError, setCopyError] = useState("");
   const [copied, setCopied] = useState(false);
 
   useEffect(() => {
@@ -32,12 +34,12 @@ const EmbedCodeModal = ({ isOpen, onOpenChange, embedUrl }: EmbedCodeModalProps)
   }, [embedUrl, height, width]);
 
   const copyCode = async () => {
-    try {
-      await navigator.clipboard.writeText(embedCode);
+    setCopyError("");
+    if (await copyText(embedCode)) {
       setCopied(true);
       window.setTimeout(() => setCopied(false), 1400);
-    } catch (error) {
-      console.error("Failed to copy embed code", error);
+    } else {
+      setCopyError("Copy is unavailable. Select the iframe code and copy it manually.");
     }
   };
 
@@ -86,6 +88,7 @@ const EmbedCodeModal = ({ isOpen, onOpenChange, embedUrl }: EmbedCodeModalProps)
           </div>
         </div>
 
+        {copyError && <p role="status" className="text-sm text-muted-foreground">{copyError}</p>}
         <DialogFooter>
           <Button variant="secondary" onClick={copyCode}>
             {copied ? "Copied" : "Copy code"}

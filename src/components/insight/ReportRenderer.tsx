@@ -36,7 +36,14 @@ const WritingIndicator = () => (
 /** Streaming callouts grow their markdown via deltas wherever they sit. */
 const StreamingCallout = ({ block }: { block: CalloutInsightBlock }) => (
   <div>
-    <CalloutBlock data={block.data} />
+    {block.id.startsWith("analysis_caveats") ? (
+      <details className="rounded-lg border border-border bg-muted/30 px-4 py-3">
+        <summary className="cursor-pointer text-sm font-medium text-muted-foreground">
+          Sources and limitations
+        </summary>
+        <div className="mt-3"><CalloutBlock data={block.data} /></div>
+      </details>
+    ) : <CalloutBlock data={block.data} />}
     {block.streaming && <WritingIndicator />}
   </div>
 );
@@ -53,6 +60,7 @@ function renderNode(
 ): ReactNode {
   switch (block.type) {
     case "section":
+      if (block.data.children.length === 0) return null;
       return (
         <SectionBlock data={block.data}>
           {block.data.children.map((child) => (
@@ -123,7 +131,25 @@ const ReportRenderer = ({
   let previousQuery: string | undefined;
   const pieces: ReactNode[] = [];
 
+  // Structure arrives before the summary; present the answer ahead of caveats.
+  const ordered: InsightBlock[] = [];
+  let deferred: InsightBlock[] = [];
+  let groupQuery: string | undefined;
   for (const block of blocks) {
+    if (block.query && groupQuery && block.query !== groupQuery) {
+      ordered.push(...deferred);
+      deferred = [];
+    }
+    if (block.query) groupQuery = block.query;
+    if (block.id.startsWith("analysis_caveats") || block.type === "follow-up") {
+      deferred.push(block);
+    } else {
+      ordered.push(block);
+    }
+  }
+  ordered.push(...deferred);
+
+  for (const block of ordered) {
     if (block.query && block.query !== previousQuery) {
       previousQuery = block.query;
       pieces.push(
