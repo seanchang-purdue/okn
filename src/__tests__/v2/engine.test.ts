@@ -1,0 +1,369 @@
+// The engine adapter end to end: a question in a thread, the frames of the
+// socket, and the chat message they become. Only the WebSocket is faked.
+//
+// The first browser run of the new page showed an answer that was "done" and
+// empty at once: sending a question updates two stores in turn, and the adapter
+// read the state between the two updates (2026-12-15).
+import { afterEach, describe, expect, it, vi } from "vitest";
+import type { AssistantMessage, ThreadMessage } from "../../v2/contracts";
+
+class FakeSocket {
+  static OPEN = 1;
+  static CONNECTING = 0;
+  static instances: FakeSocket[] = [];
+  readyState = 0;
+  sent: string[] = [];
+  onopen: (() => void) | null = null;
+  onclose: (() => void) | null = null;
+  onerror: (() => void) | null = null;
+  onmessage: ((event: { data: string }) => void) | null = null;
+  constructor(public url: string) {
+    FakeSocket.instances.push(this);
+  }
+  open() {
+    this.readyState = 1;
+    this.onopen?.();
+  }
+  receive(frame: unknown) {
+    this.onmessage?.({ data: JSON.stringify(frame) });
+  }
+  close() {
+    this.readyState = 3;
+  }
+  send(data: string) {
+    this.sent.push(data);
+  }
+}
+
+const AGENT_URL = "ws://okn.example/api/v1/ws/agent";
+const CHAT_URL = "ws://okn.example/api/v1/ws/chat";
+const QUESTION = "How many shootings were recorded in Chicago in 2021?";
+
+const event = (type: string, data: unknown) => ({
+  type: "event",
+  payload: { type, data },
+  metadata: { timestamp: 1, sessionId: "s" },
+});
+
+// The agent's frames for one answer, in the order the server sends them.
+const BLOCKS = event("block.emitted", {
+  messageId: "srv1",
+  blocks: [
+    {
+      id: "b1",
+      type: "text",
+      streaming: true,
+      data: {
+        markdown: "",
+        citationBindings: {
+          "{{shooting_count}}": {
+            artifact_handle: "counts.arrow",
+            cell: "row=0,col=shooting_incidents",
+            value: 4512,
+          },
+        },
+      },
+    },
+    {
+      id: "c1",
+      type: "callout",
+      data: {
+        tone: "warning",
+        title: "2025 is a partial year",
+        markdown: "Its records end in September.",
+      },
+    },
+  ],
+});
+const DELTA = event("block.stream.delta", {
+  blockId: "b1",
+  delta: "Chicago recorded {{shooting_count}} shooting incidents in 2021.",
+  isComplete: false,
+});
+const DELTA_END = event("block.stream.delta", {
+  blockId: "b1",
+  delta: "",
+  isComplete: true,
+});
+const COMPLETED = event("response.completed", { messageId: "srv1" });
+
+const openPage = async () => {
+  FakeSocket.instances = [];
+  vi.resetModules();
+  vi.useFakeTimers();
+  vi.stubEnv("NEXT_PUBLIC_AGENT_ENABLED", "true");
+  vi.stubEnv("NEXT_PUBLIC_CHATBOT_URL", "ws://okn.example/api/v1/ws");
+  vi.stubGlobal("WebSocket", FakeSocket);
+  vi.stubGlobal("window", new EventTarget());
+  const threads = await import("../../v2/threads/store");
+  const engineModule = await import("../../v2/engine/engine");
+  engineModule.startEngine();
+  FakeSocket.instances[0].open();
+  return { threads, ...engineModule };
+};
+
+const lastSocket = () => FakeSocket.instances.at(-1)!;
+const chatFrames = (socket: FakeSocket) =>
+  socket.sent.map((data) => JSON.parse(data)).filter((f) => f.type === "chat");
+
+type Page = Awaited<ReturnType<typeof openPage>>;
+const messages = (page: Page): ThreadMessage[] => {
+  const state = page.threads.threadsStore.get();
+  return state.threads.find((thread) => thread.id === state.activeId)!.messages;
+};
+const answer = (page: Page): AssistantMessage =>
+  messages(page).filter((m): m is AssistantMessage => m.role === "asst").at(-1)!;
+
+afterEach(() => {
+  vi.useRealTimers();
+  vi.unstubAllGlobals();
+  vi.unstubAllEnvs();
+  vi.resetModules();
+});
+
+describe("a question on the Full depth", () => {
+  it("goes to the agent route once and stays running until the server ends it", async () => {
+    const page = await openPage();
+    const socket = lastSocket();
+    expect(socket.url).toBe(AGENT_URL);
+
+    page.engine.ask(QUESTION);
+
+    expect(chatFrames(socket).map((frame) => frame.content)).toEqual([QUESTION]);
+    expect(answer(page)).toMatchObject({ state: "running", depth: "full", text: "" });
+    expect(page.threads.runningMessage(page.threads.threadsStore.get())).not.toBeNull();
+
+    // A second question during the answer is not sent.
+    page.engine.ask("Another question");
+    expect(chatFrames(socket)).toHaveLength(1);
+    expect(messages(page).filter((m) => m.role === "user")).toHaveLength(1);
+  });
+
+  it("shows the steps, the prose and the caveats while the answer is written", async () => {
+    const page = await openPage();
+    const socket = lastSocket();
+    page.engine.ask(QUESTION);
+
+    socket.receive(event("plan.started", { message: "planning" }));
+    expect(answer(page).steps.map((step) => step.state)).toEqual(["running"]);
+
+    socket.receive(BLOCKS);
+    socket.receive(event("synthesis.started", { message: "synthesizing" }));
+    socket.receive(DELTA);
+    vi.advanceTimersByTime(500);
+
+    const running = answer(page);
+    expect(running.state).toBe("running");
+    expect(running.steps.map((step) => step.state)).toEqual(["done", "running"]);
+    expect(running.text).toContain("Chicago recorded");
+    expect(running.notes.map((note) => note.title)).toEqual([
+      "2025 is a partial year",
+    ]);
+  });
+
+  it("finishes as a checked answer with its number as a chip", async () => {
+    const page = await openPage();
+    const socket = lastSocket();
+    page.engine.ask(QUESTION);
+    socket.receive(event("plan.started", { message: "planning" }));
+    socket.receive(BLOCKS);
+    socket.receive(DELTA);
+    socket.receive(DELTA_END);
+    socket.receive(COMPLETED);
+    vi.advanceTimersByTime(2_000);
+
+    const done = answer(page);
+    expect(done.state).toBe("done");
+    expect(done.checked).toBe(true);
+    const ids = Object.keys(done.sources);
+    expect(ids).toHaveLength(1);
+    expect(done.text).toBe(
+      `Chicago recorded [[${ids[0]}]] shooting incidents in 2021.`
+    );
+    // The site's display rule writes a count as the server does, with no
+    // thousands separator (src/__tests__/answerText.test.ts).
+    expect(done.sources[ids[0]].value).toBe("4512");
+    expect(done.steps.every((step) => step.state === "done")).toBe(true);
+    // The thread remembers the number and the caveat.
+    const state = page.threads.threadsStore.get();
+    const thread = state.threads.find((t) => t.id === state.activeId)!;
+    expect(thread.ledger.facts.map((fact) => fact.value)).toEqual(["4512"]);
+    expect(thread.ledger.caveats).toEqual(["2025 is a partial year"]);
+    // The next question can go out.
+    page.engine.ask("And in 2022?");
+    expect(chatFrames(socket)).toHaveLength(2);
+  });
+
+  it("finishes as a partial answer when the server reports an error", async () => {
+    const page = await openPage();
+    const socket = lastSocket();
+    page.engine.ask(QUESTION);
+    socket.receive(event("plan.started", { message: "planning" }));
+    socket.receive({
+      type: "error",
+      payload: {
+        code: "PROCESSING_ERROR",
+        message: "the agent could not complete this question",
+        retryable: true,
+      },
+    });
+
+    const failed = answer(page);
+    expect(failed.state).toBe("partial");
+    expect(failed.reason).toBeDefined();
+    expect(failed.checked).toBe(false);
+    expect(failed.steps.at(-1)?.state).toBe("failed");
+    expect(page.threads.runningMessage(page.threads.threadsStore.get())).toBeNull();
+  });
+
+  it("shows a degraded answer as partial, never as checked", async () => {
+    // What the production server sent for the first real question on the new
+    // page: a partial-results status, a short report, and a normal completion.
+    const page = await openPage();
+    const socket = lastSocket();
+    page.engine.ask(QUESTION);
+    socket.receive(event("plan.started", { message: "planning" }));
+    socket.receive({
+      type: "status",
+      payload: {
+        stage: "processing_results",
+        message: "Finishing with partial results (validation_failed)",
+      },
+    });
+    socket.receive(
+      event("block.emitted", {
+        messageId: "srv1",
+        blocks: [
+          {
+            id: "b1",
+            type: "text",
+            data: { markdown: "I could not fully finish this turn." },
+          },
+        ],
+      })
+    );
+    socket.receive(COMPLETED);
+    vi.advanceTimersByTime(2_000);
+
+    const partial = answer(page);
+    expect(partial).toMatchObject({
+      state: "partial",
+      reason: "check_failed",
+      checked: false,
+      followUps: [],
+    });
+    const state = page.threads.threadsStore.get();
+    expect(state.threads[0].ledger.facts).toEqual([]);
+  });
+
+  it("never calls an answer checked after the server's check rejected it", async () => {
+    const page = await openPage();
+    const socket = lastSocket();
+    page.engine.ask(QUESTION);
+    socket.receive(event("validation.failed", { message: "check failed" }));
+    socket.receive(BLOCKS);
+    socket.receive(DELTA);
+    socket.receive(DELTA_END);
+    socket.receive(COMPLETED);
+    vi.advanceTimersByTime(2_000);
+
+    expect(answer(page)).toMatchObject({ state: "done", checked: false });
+  });
+});
+
+describe("stopping and changing the conversation", () => {
+  it("stops an answer, keeps what was written and opens a new connection", async () => {
+    const page = await openPage();
+    const first = lastSocket();
+    page.engine.ask(QUESTION);
+    first.receive(BLOCKS);
+    first.receive(DELTA);
+    vi.advanceTimersByTime(500);
+
+    page.engine.stop();
+
+    expect(answer(page).state).toBe("stopped");
+    expect(answer(page).text).toContain("Chicago recorded");
+    expect(first.readyState).toBe(3);
+    const second = lastSocket();
+    expect(second).not.toBe(first);
+    // A late frame of the old answer changes nothing.
+    first.receive(COMPLETED);
+    expect(answer(page).state).toBe("stopped");
+    // The next question goes out on the new connection once it is open.
+    page.engine.ask("And in 2022?");
+    expect(chatFrames(second)).toEqual([]);
+    second.open();
+    expect(chatFrames(second).map((frame) => frame.content)).toEqual([
+      "And in 2022?",
+    ]);
+  });
+
+  it("sends a Quick question to the legacy route, after that connection opens", async () => {
+    const page = await openPage();
+    const agent = lastSocket();
+
+    page.engine.ask(QUESTION, { depth: "quick" });
+
+    expect(chatFrames(agent)).toEqual([]);
+    const legacy = lastSocket();
+    expect(legacy.url).toBe(CHAT_URL);
+    expect(answer(page)).toMatchObject({ state: "running", depth: "quick" });
+    legacy.open();
+    expect(chatFrames(legacy).map((frame) => frame.content)).toEqual([QUESTION]);
+
+    legacy.receive({
+      type: "stream",
+      payload: { task: "chat", chunk: "About 4,500.", messageId: "l1", isComplete: false, sessionId: "s" },
+    });
+    legacy.receive({
+      type: "stream",
+      payload: { task: "chat", chunk: "", messageId: "l1", isComplete: true, sessionId: "s" },
+    });
+    legacy.receive({
+      type: "response",
+      payload: { task: "chat", sessionId: "s", message: { id: "l1", type: "assistant", content: "", timestamp: 1 } },
+    });
+    legacy.receive({
+      type: "status",
+      payload: { stage: "complete", message: "Done!", progress: 100 },
+    });
+    vi.advanceTimersByTime(2_000);
+
+    expect(answer(page)).toMatchObject({
+      state: "done",
+      checked: false,
+      text: "About 4,500.",
+    });
+  });
+
+  it("says in the thread that the assistant forgot, when a finished thread gets a new connection", async () => {
+    const page = await openPage();
+    const socket = lastSocket();
+    page.engine.ask(QUESTION);
+    socket.receive(BLOCKS);
+    socket.receive(DELTA);
+    socket.receive(DELTA_END);
+    socket.receive(COMPLETED);
+    vi.advanceTimersByTime(2_000);
+    const firstThread = page.threads.threadsStore.get().activeId;
+
+    page.threads.newThread();
+    page.activateThread();
+    // A new thread has nothing to forget.
+    expect(messages(page)).toEqual([]);
+
+    page.threads.switchThread(firstThread);
+    page.activateThread();
+
+    expect(messages(page).at(-1)).toMatchObject({
+      role: "note",
+      text: page.RESTART_NOTE,
+    });
+    const state = page.threads.threadsStore.get();
+    expect(state.threads.find((t) => t.id === firstThread)!.ledger.facts).toEqual([]);
+    // Said once: opening the thread again adds no second note.
+    page.activateThread();
+    expect(messages(page).filter((m) => m.role === "note")).toHaveLength(1);
+  });
+});
