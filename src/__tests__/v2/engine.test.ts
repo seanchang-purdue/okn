@@ -417,6 +417,36 @@ describe("the end of an answer on the Quick depth", () => {
     });
   });
 
+  it("draws the table of a Quick answer as its figure, not as lines of text", async () => {
+    // What the legacy route streamed in production on 2026-12-15, in two chunks.
+    const { page, legacy } = await quickPage();
+    legacy.receive(
+      stream("| Rank | City | Incidents |\n|---:|---|---:|\n| 1 | Chicago | 31,790 |\n")
+    );
+    legacy.receive(
+      stream("| 2 | Philadelphia | 15,328 |\n\nCincinnati has records for **2023 only**.")
+    );
+    legacy.receive(stream("", true));
+    legacy.receive(complete);
+
+    expect(answer(page)).toMatchObject({
+      state: "done",
+      checked: false,
+      text: "Cincinnati has records for **2023 only**.",
+      figure: {
+        kind: "table",
+        title: "",
+        columns: ["Rank", "City", "Incidents"],
+        rows: [
+          ["1", "Chicago", "31,790"],
+          ["2", "Philadelphia", "15,328"],
+        ],
+      },
+      figureOpen: true,
+      figureAuto: true,
+    });
+  });
+
   it("shows a reply that arrives only in the response, with no stream", async () => {
     const { page, legacy } = await quickPage();
     legacy.receive({

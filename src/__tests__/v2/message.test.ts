@@ -290,6 +290,20 @@ describe("MessageList", () => {
     expect(html).not.toContain("<figure");
   });
 
+  it("draws a table that has no title without an empty caption", () => {
+    const untitled: Figure = { ...table, title: "" };
+    const html = render([
+      answer({ depth: "quick", checked: false, figure: untitled, figureOpen: true, figureAuto: true }),
+    ]);
+    expect(html).toContain('<figure class="fig"><div class="tbl"><table>');
+    expect(html).not.toContain("<figcaption>");
+
+    const partial = answer({ state: "partial", reason: "query_failed", checked: false });
+    expect(render([{ ...partial, figure: untitled, figureOpen: true }])).toMatch(
+      /Unverified<\/span> Show the 2 rows<\/summary>/
+    );
+  });
+
   it("offers only a plain retry for a stopped Quick answer", () => {
     const stopped = answer({
       state: "stopped",
