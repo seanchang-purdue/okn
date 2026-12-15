@@ -14,11 +14,17 @@ import { insightState } from "../../stores/insightStore";
 import { mapActionActions } from "../../stores/mapActionStore";
 import {
   wsActions,
+  wsAgentCompletion,
   wsState,
   wsTurnEnds,
 } from "../../stores/websocketStore";
 import { CONNECTION_LOST_MESSAGE } from "../../utils/websocket";
-import { answerFromBlocks, figureOpens, partialReason } from "../answer";
+import {
+  answerFromBlocks,
+  figureOpens,
+  partialReason,
+  type AnswerParts,
+} from "../answer";
 import type {
   AssistantMessage,
   ConnectionState,
@@ -83,12 +89,28 @@ export const mapShownFor = atom<string | null>(null);
 const stageLabel = (stage: Parameters<typeof getStageInfo>[0]) =>
   getStageInfo(stage).text;
 
-const partsNow = (turn: ActiveTurn) => {
-  const insight = insightState.get();
-  return answerFromBlocks(
-    insight.blocks.filter((block) => block.turn === turn.turn),
-    turn.question
-  );
+const NO_PARTS: AnswerParts = {
+  text: "",
+  sources: {},
+  notes: [],
+  figure: null,
+  map: null,
+  followUps: [],
+};
+
+/** The answer so far, or null when the reply cannot be read. This runs inside
+ *  store listeners, and an exception there stops every store on the page from
+ *  telling its listeners anything. */
+const partsNow = (turn: ActiveTurn): AnswerParts | null => {
+  try {
+    return answerFromBlocks(
+      insightState.get().blocks.filter((block) => block.turn === turn.turn),
+      turn.question
+    );
+  } catch (error) {
+    console.error("The reply could not be read", error);
+    return null;
+  }
 };
 
 /** End the answer in progress. `refusal` is the socket store's own reason for
@@ -99,7 +121,11 @@ const end = (failure: PartialReason | null, refusal = "") => {
   const turn = active;
   active = null;
   const now = Date.now();
-  const parts = partsNow(turn);
+  const read = partsNow(turn);
+  const parts = read ?? NO_PARTS;
+  if (!read) failure = failure ?? "server_error";
+  // The completion frame is the server's own statement about this answer.
+  const completion = turn.depth === "full" ? wsAgentCompletion.get() : null;
   const patch = finishedPatch({
     parts,
     trace: turn.trace,
@@ -108,6 +134,11 @@ const end = (failure: PartialReason | null, refusal = "") => {
     now,
     failure,
     figureIsTheAnswer: figureOpens(turn.question, parts.figure),
+    serverClean:
+      completion !== null &&
+      !completion.degraded &&
+      !completion.clarification &&
+      completion.problems === 0,
   });
   patchAssistant(turn.threadId, turn.messageId, {
     ...patch,
@@ -142,6 +173,24 @@ const send = (turn: ActiveTurn) => {
 };
 
 const sync = () => {
+  try {
+    syncNow();
+  } catch (error) {
+    // Never let an exception leave a store listener (see partsNow).
+    console.error("The answer in progress was abandoned", error);
+    const turn = active;
+    active = null;
+    if (turn) {
+      try {
+        finishAssistant(turn.threadId, turn.messageId, "partial", "server_error");
+      } catch {
+        // The thread store is the last resort; there is nothing left to do.
+      }
+    }
+  }
+};
+
+const syncNow = () => {
   if (changingConnection) return;
   const ws = wsState.get();
   // The socket manager retries for ever, so a closed socket is "connecting"
@@ -185,14 +234,17 @@ const sync = () => {
       end("connection_lost");
       return;
     }
+    const parts = partsNow(turn);
     patchAssistant(
       turn.threadId,
       turn.messageId,
-      runningPatch(partsNow(turn), turn.trace, turn.startedAt, now)
+      parts
+        ? runningPatch(parts, turn.trace, turn.startedAt, now)
+        : { steps: turn.trace.steps }
     );
     return;
   }
-  if (ws.error) {
+  if (ws.error || ws.errorCode) {
     end(
       ws.error === CONNECTION_LOST_MESSAGE
         ? "connection_lost"
@@ -200,12 +252,13 @@ const sync = () => {
     );
     return;
   }
-  // The server finished, but said first that the result is partial.
-  end(
-    turn.trace.degradedReason
-      ? partialReason(undefined, turn.trace.degradedReason)
-      : null
-  );
+  // The server finished, but said that the result is partial: in a status
+  // before the reply, or only in its completion frame.
+  const completion = turn.depth === "full" ? wsAgentCompletion.get() : null;
+  const degraded =
+    turn.trace.degradedReason ??
+    (completion?.degraded ? (completion.degradedReason ?? "degraded") : null);
+  end(degraded ? partialReason(undefined, degraded) : null);
 };
 
 /** Start mirroring the socket stores. Returns the function that stops it. */
@@ -315,11 +368,14 @@ export const engine: EngineActions = {
     const turn = active;
     active = null;
     const now = Date.now();
-    patchAssistant(
-      turn.threadId,
-      turn.messageId,
-      runningPatch(partsNow(turn), turn.trace, turn.startedAt, now)
-    );
+    const parts = partsNow(turn);
+    if (parts) {
+      patchAssistant(
+        turn.threadId,
+        turn.messageId,
+        runningPatch(parts, turn.trace, turn.startedAt, now)
+      );
+    }
     finishAssistant(turn.threadId, turn.messageId, "stopped");
     // The server has no stop frame. Closing the connection ends its work on
     // this answer; the next question opens a new conversation.

@@ -619,3 +619,113 @@ describe("an answer that cannot get its last frame, and a question back", () => 
     });
   });
 });
+
+// The adversary pass: "checked" was decided from side signals. The agent's
+// completion frame is the server's own statement about the answer, and for
+// some degraded answers it is the only one. The rule is now positive: an
+// answer is checked only when that frame says it is clean.
+describe("what the agent's completion says about an answer", () => {
+  const finish = async (completion: Record<string, unknown>) => {
+    const page = await openPage();
+    const socket = lastSocket();
+    page.engine.ask(QUESTION);
+    socket.receive(event("plan.started", { message: "planning" }));
+    socket.receive(BLOCKS);
+    socket.receive(DELTA);
+    socket.receive(DELTA_END);
+    socket.receive(event("response.completed", { messageId: "srv1", ...completion }));
+    vi.advanceTimersByTime(2_000);
+    return page;
+  };
+
+  it("shows an answer the server degraded only in its completion as partial", async () => {
+    // The server withheld the narrative for an uncited number and sent no
+    // partial-results status first.
+    const page = await finish({
+      degraded: true,
+      degraded_reason: "synthesis_digits",
+      digit_problems: ["bare digit"],
+    });
+    expect(answer(page)).toMatchObject({
+      state: "partial",
+      reason: "check_failed",
+      checked: false,
+    });
+    const state = page.threads.threadsStore.get();
+    expect(state.threads[0].ledger.facts).toEqual([]);
+  });
+
+  it.each([
+    ["citation_problems"],
+    ["block_problems"],
+    ["digit_problems"],
+    ["validation_problems"],
+  ])("does not call an answer with %s checked", async (list) => {
+    const page = await finish({ degraded: false, [list]: ["a problem"] });
+    expect(answer(page)).toMatchObject({ state: "done", checked: false });
+  });
+
+  it("calls a clean answer checked", async () => {
+    const page = await finish({
+      degraded: false,
+      citation_problems: [],
+      block_problems: [],
+      digit_problems: [],
+    });
+    expect(answer(page)).toMatchObject({ state: "done", checked: true });
+  });
+
+  it("does not carry one answer's completion to the next answer", async () => {
+    const page = await finish({ degraded: false });
+    expect(answer(page).checked).toBe(true);
+    const socket = lastSocket();
+    page.engine.ask("And in 2022?");
+    socket.receive(event("plan.started", { message: "planning" }));
+    // This turn ends with no completion frame at all.
+    socket.receive({ type: "status", payload: { stage: "complete", message: "Done" } });
+
+    expect(answer(page)).toMatchObject({ state: "done", checked: false });
+  });
+});
+
+describe("a reply the page cannot read", () => {
+  it("ends the answer and keeps the page working", async () => {
+    // One malformed block made the adapter throw inside a store listener;
+    // after that no store on the page told its listeners anything.
+    const page = await openPage();
+    const socket = lastSocket();
+    page.engine.ask(QUESTION);
+    socket.receive(
+      event("block.emitted", {
+        messageId: "srv1",
+        blocks: [{ id: "t1", type: "table", data: { columns: ["a"], rows: [null] } }],
+      })
+    );
+    socket.receive(COMPLETED);
+    vi.advanceTimersByTime(2_000);
+
+    expect(answer(page).state).not.toBe("running");
+    expect(answer(page).checked).toBe(false);
+    let told = 0;
+    const off = page.threads.threadsStore.listen(() => {
+      told += 1;
+    });
+    expect(() => page.engine.stop()).not.toThrow();
+    page.engine.ask("And in 2022?");
+    off();
+    expect(told).toBeGreaterThan(0);
+    expect(chatFrames(socket).map((frame) => frame.content)).toEqual([
+      QUESTION,
+      "And in 2022?",
+    ]);
+  });
+
+  it("treats an error frame with a code and no text as an error", async () => {
+    const page = await openPage();
+    const socket = lastSocket();
+    page.engine.ask(QUESTION);
+    socket.receive({ type: "error", payload: { code: "PROCESSING_ERROR" } });
+
+    expect(answer(page)).toMatchObject({ state: "partial", checked: false });
+  });
+});

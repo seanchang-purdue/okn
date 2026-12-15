@@ -141,12 +141,15 @@ export interface TurnEnd {
   failure: PartialReason | null;
   /** The figure opens by itself for this question. */
   figureIsTheAnswer: boolean;
+  /** The server's completion frame says the answer is clean: not degraded, no
+   *  listed problem, and an answer, not a question back. False when the turn
+   *  had no completion frame. */
+  serverClean: boolean;
 }
 
-/** The message fields at the end of an answer. An answer counts as checked
- *  only on the Full depth, with no error, when the engine's check never
- *  rejected it in this turn, and when it is an answer and not a question back
- *  to the reader. */
+/** The message fields at the end of an answer. "Checked" is a positive
+ *  statement: the Full depth, no error, and the server's completion frame says
+ *  the answer is clean. The status frames can only take it away. */
 export function finishedPatch(end: TurnEnd): Partial<AssistantMessage> {
   const failed = end.failure !== null;
   const trace = closeTrace(end.trace, end.now, failed);
@@ -164,6 +167,7 @@ export function finishedPatch(end: TurnEnd): Partial<AssistantMessage> {
     checked:
       !failed &&
       end.depth === "full" &&
+      end.serverClean &&
       !trace.validationFailed &&
       !trace.askedBack,
     ...(end.failure ? { reason: end.failure } : {}),

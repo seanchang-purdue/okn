@@ -1,5 +1,6 @@
 // src/utils/websocket.ts
 import type {
+  AgentCompletion,
   Message,
   WebSocketPayload,
   WSMessage,
@@ -37,6 +38,9 @@ export interface WebSocketManagerOptions {
    * not wait forever.
    */
   hasPendingRequest?: () => boolean;
+  /** Called with what the agent's completion frame says, before that frame's
+   *  reply and its "complete" status are reported. */
+  onAgentCompletion?: (completion: AgentCompletion) => void;
 }
 
 export class WebSocketManager {
@@ -44,6 +48,7 @@ export class WebSocketManager {
   private reconnectTimer: ReturnType<typeof setTimeout> | null = null;
   private reconnectAttempts = 0;
   private hasPendingRequest: () => boolean;
+  private onAgentCompletion?: (completion: AgentCompletion) => void;
   private url: string;
   private onMessageCallback: (message: Message) => void;
   private onConnectionChange: (status: boolean) => void;
@@ -79,6 +84,7 @@ export class WebSocketManager {
     this.onStreamUpdate = onStreamUpdate;
     this.onBlocksUpdate = onBlocksUpdate;
     this.hasPendingRequest = options.hasPendingRequest ?? (() => false);
+    this.onAgentCompletion = options.onAgentCompletion;
   }
 
   connect(): void {
@@ -211,12 +217,7 @@ export class WebSocketManager {
     }
 
     if (payload.type === "response.completed") {
-      // The agent ends a clarifying turn like any other, with a flag. It is
-      // reported as the stage the legacy engine uses for the same thing, so a
-      // reader of the status can tell a question back from an answer.
-      if (toRecord(payload.data)?.["clarification"] && this.onStatusUpdate) {
-        this.onStatusUpdate({ stage: "needs_clarification", message: "" });
-      }
+      this.onAgentCompletion?.(readAgentCompletion(payload.data));
       const responsePayload = normalizeAgentResponsePayload(payload.data);
       if (responsePayload) {
         this.handleResponse(responsePayload);
@@ -856,6 +857,27 @@ function normalizeAgentErrorPayload(data: unknown): ErrorPayload {
     retryable:
       typeof record["retryable"] === "boolean" ? record["retryable"] : true,
     details: toRecord(record["details"]) ?? undefined,
+  };
+}
+
+const PROBLEM_LISTS = [
+  "citation_problems",
+  "block_problems",
+  "digit_problems",
+  "validation_problems",
+] as const;
+
+function readAgentCompletion(data: unknown): AgentCompletion {
+  const record = toRecord(data) ?? {};
+  const reason = record["degraded_reason"];
+  return {
+    degraded: record["degraded"] === true,
+    degradedReason: typeof reason === "string" && reason ? reason : null,
+    clarification: Boolean(record["clarification"]),
+    problems: PROBLEM_LISTS.reduce((sum, key) => {
+      const list = record[key];
+      return sum + (Array.isArray(list) ? list.length : 0);
+    }, 0),
   };
 }
 

@@ -156,6 +156,7 @@ describe("the fields of a message", () => {
     now: 5_000,
     failure: null,
     figureIsTheAnswer: true,
+    serverClean: true,
   };
 
   it("finishes a Full answer as checked, with its figure open when it is the answer", () => {
@@ -182,6 +183,14 @@ describe("the fields of a message", () => {
 
   it("never calls a Quick answer checked", () => {
     expect(finishedPatch({ ...end, depth: "quick" }).checked).toBe(false);
+  });
+
+  it("calls an answer checked only when the server's completion says it is clean", () => {
+    expect(finishedPatch({ ...end, serverClean: false })).toMatchObject({
+      checked: false,
+      figure: PARTS.figure,
+    });
+    expect(finishedPatch({ ...end, serverClean: true }).checked).toBe(true);
   });
 
   it("never calls a question back to the reader a checked answer", () => {
