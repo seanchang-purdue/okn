@@ -14,7 +14,7 @@ import { validateMessage, createUserMessage } from "../utils/chat";
 import { selectedCensusBlocks } from "./censusStore";
 import { filtersStore, dateRangeStore } from "./filterStore";
 import type { ModelType } from "../config/ws";
-import { getWsUrl } from "../config/ws";
+import { DEFAULT_MODEL, getWsUrl } from "../config/ws";
 import { insightActions, insightState } from "./insightStore";
 import { queryModeStore } from "./chatLayoutStore";
 import type {
@@ -36,7 +36,7 @@ export const initialWsState = {
   mapStatusMessage: "",
   remainingQuestions: MAX_QUESTIONS,
   currentFilters: {} as FilterState,
-  currentEndpoint: "CHAT" as ModelType,
+  currentEndpoint: DEFAULT_MODEL as ModelType,
   updateMap: true,
   currentStatus: null as StatusPayload | null,
 };
@@ -602,7 +602,7 @@ const createWebSocketManager = (endpoint: ModelType) => {
 // client components on the server, where Node's global WebSocket would open
 // (and keep reconnecting) a socket from the server process.
 if (typeof window !== "undefined") {
-  createWebSocketManager("CHAT");
+  createWebSocketManager(DEFAULT_MODEL);
 }
 
 // WebSocket actions
