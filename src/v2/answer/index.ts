@@ -8,7 +8,7 @@ import type {
 } from "../../types/insight";
 import type { Figure, MapScope, Note, NumberSource, PartialReason } from "../contracts";
 import { answerText, noteText } from "./citations";
-import { prose, safeParams, safeText } from "./content";
+import { prose, safeParams, safeText, takeTable } from "./content";
 import { chartFigure, chooseFigure, comparisonFigure, tableFigure } from "./figures";
 
 export { measureName } from "./content";
@@ -51,6 +51,11 @@ function mapFrom({ action, params, description }: MapActionBlockData): MapScope 
     return null;
   const label = safeText(description);
   return { label: label || "Map updated", action: { action, params, description: label || null } };
+}
+
+function hasBindings(block: TextInsightBlock) {
+  const { citationBindings } = block.data as { citationBindings?: object };
+  return !!citationBindings && Object.keys(citationBindings).length > 0;
 }
 
 function questions(suggestions: { query: string }[]) {
@@ -96,8 +101,22 @@ export function answerFromBlocks(blocks: InsightBlock[], question: string): Answ
         break;
     }
   }
+  const texts = [...summaries, ...body];
+  // The legacy route sends no figure block: it writes a table as markdown in its
+  // text. An answer with no typed figure draws the first such table as its
+  // figure. Text with citation bindings or stat blocks stays whole, because
+  // its numbers become chips in the text.
+  if (!chart && !table && !stats.length && !texts.some(hasBindings)) {
+    for (const [index, block] of texts.entries()) {
+      const { rest, table: written } = takeTable(block.data.markdown);
+      if (!written) continue;
+      texts[index] = { ...block, data: { ...block.data, markdown: rest } };
+      table = { kind: "table", title: "", ...written };
+      break;
+    }
+  }
   return {
-    ...answerText([...summaries, ...body], stats),
+    ...answerText(texts, stats),
     notes,
     figure: chooseFigure(question, chart, table),
     map,
@@ -106,11 +125,13 @@ export function answerFromBlocks(blocks: InsightBlock[], question: string): Answ
 }
 
 export function answerFromLegacy(message: Message): AnswerParts {
+  const { rest, table } = takeTable(message.content);
   return {
-    text: prose(message.content),
+    text: prose(rest),
     sources: {},
     notes: [],
-    figure: null,
+    // The legacy route gives its table no caption.
+    figure: table && { kind: "table", title: "", ...table },
     map: null,
     followUps: questions(message.quickActions ?? []),
   };

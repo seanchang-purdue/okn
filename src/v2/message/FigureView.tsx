@@ -295,7 +295,8 @@ export function FigureView({ figure, ...prose }: FigureViewProps) {
             <Icon name="alert" size={12} />
             Unverified
           </span>{" "}
-          Show the {figure.rows.length} rows of {figure.title}
+          Show the {figure.rows.length} rows
+          {figure.title && ` of ${figure.title}`}
         </summary>
         <Table figure={figure} {...prose} />
       </details>
@@ -303,7 +304,7 @@ export function FigureView({ figure, ...prose }: FigureViewProps) {
   }
   return (
     <figure className="fig">
-      <figcaption>{figure.title}</figcaption>
+      {figure.title && <figcaption>{figure.title}</figcaption>}
       {figure.kind === "table" ? (
         <Table figure={figure} {...prose} />
       ) : figure.kind === "lines" ? (
