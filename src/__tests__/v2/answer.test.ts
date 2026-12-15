@@ -2,6 +2,7 @@ import displayCases from "../displayValueCases.json";
 import { expect, it } from "vitest";
 import type { InsightBlock } from "../../types/insight";
 import { answerFromBlocks, answerFromLegacy, figureOpens, measureName, partialReason } from "../../v2/answer";
+import { prose as flatten } from "../../v2/answer/content";
 
 const block = (type: InsightBlock["type"], data: unknown, id = "block") =>
   ({ id, type, data, timestamp: 0, streaming: false }) as InsightBlock;
@@ -309,6 +310,84 @@ it("takes a written table as the figure only when the answer has no typed figure
   );
   expect(withStat.figure).toBeNull();
   expect(withStat.text).toContain("City · Incidents");
+});
+
+const cityTable = "| City | Count |\n|---|---|\n| Chicago | 4,512 |\n\n";
+const cityFigure = { kind: "table", title: "", columns: ["City", "Count"], rows: [["Chicago", "4,512"]] };
+// The text of the same markdown with its table flattened, less the lines of that table.
+const lessCityTable = (markdown: string) =>
+  flatten(markdown)
+    .split("\n\n")
+    .filter((line) => line !== "City · Count" && line !== "Chicago · 4,512")
+    .join("\n\n");
+// The two paths that take a written table.
+const taken = (markdown: string) => [legacy(markdown), answerFromBlocks([prose(markdown)], "")];
+
+it("does not join the paragraphs around a table when it takes the table out", () => {
+  const query = "SELECT city, COUNT(*) FROM incidents GROUP BY city;";
+  // A hard line break above the table must not pull the query into the sentence.
+  for (const answer of taken("Here is the count by city:  \n" + cityTable + query)) {
+    expect(answer).toEqual({ ...empty, text: "Here is the count by city:", figure: cityFigure });
+  }
+  for (const answer of taken("Intro `x\n" + cityTable + "SELECT * FROM incidents WHERE city = 'x'`")) {
+    expect(answer.text).not.toContain("SELECT");
+  }
+  // The sentence above the table must not be lost with the paragraph below it.
+  for (const after of ["With 4,512 incidents, Chicago leads.", "Select a city on the map to see its tracts."]) {
+    for (const answer of taken("Here is the count by city:\n" + cityTable + after)) {
+      expect(answer).toEqual({ ...empty, text: "Here is the count by city:", figure: cityFigure });
+    }
+  }
+  // Two indented code blocks around the table stay two blocks.
+  for (const answer of taken("    first block\n\n" + cityTable + "    With the second block")) {
+    expect(answer).toEqual({ ...empty, text: "first block", figure: cityFigure });
+  }
+  // A line of = or - below the table does not turn the line above the table into a heading.
+  for (const answer of taken("Totals\n" + cityTable + "===")) {
+    expect(answer).toEqual({ ...empty, text: "Totals\n\n===", figure: cityFigure });
+  }
+});
+
+it("takes only the table out of the text, on seeded random markdown around it", () => {
+  let seed = 20261215;
+  function pick(limit: number) {
+    seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
+    return seed % limit;
+  }
+  const lines = [
+    "Here is the count by city:  ",
+    "The count by city:\\",
+    "With 4,512 incidents, Chicago leads.",
+    "Select a city on the map.",
+    "SELECT city FROM incidents;",
+    "    indented code",
+    "    With indented code",
+    "===",
+    "---",
+    "Intro `x",
+    "y` end.",
+    "**bold starts",
+    "ends** here.",
+    "- item",
+    "> quote",
+    "1. one",
+    "Plain sentence.",
+    "```",
+    "[ref]: https://example.org",
+    "<div>",
+    "",
+  ];
+  const some = () => Array.from({ length: pick(4) }, () => lines[pick(lines.length)] + "\n".repeat(1 + pick(2)));
+  let tables = 0;
+  for (let i = 0; i < 3000; i++) {
+    const markdown = [...some(), cityTable, ...some()].join("");
+    for (const answer of taken(markdown)) {
+      if (answer.figure) tables++;
+      expect([markdown, answer.text]).toEqual([markdown, answer.figure ? lessCityTable(markdown) : flatten(markdown)]);
+    }
+  }
+  // The table is the figure in most of these; inside a fence, a list or HTML it stays text.
+  expect(tables).toBeGreaterThan(3000);
 });
 
 it("cleans the cells of a Quick table like the text: no chip, no query text, bold kept", () => {

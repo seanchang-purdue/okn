@@ -87,23 +87,22 @@ export interface ProseTable {
 }
 
 /**
- * The first table of an answer's markdown, taken out of that markdown.
+ * The first table of an answer's markdown, with the text of everything else.
  * The legacy route writes a table inside its text; the page draws it as the
  * answer's figure instead of as lines of text.
  */
-export function takeTable(markdown: string): { rest: string; table: ProseTable | null } {
-  if (!markdown || typeof markdown !== "string") return { rest: "", table: null };
+export function takeTable(markdown: string): { text: string; table: ProseTable | null } {
+  if (!markdown || typeof markdown !== "string") return { text: "", table: null };
   const tokens = marked.lexer(markdown);
   // A table inside a list or a quote belongs to its sentence and stays text.
   const at = tokens.findIndex((token) => token.type === "table" && token.rows.length > 0);
-  if (at < 0) return { rest: markdown, table: null };
+  if (at < 0) return { text: plain(paragraphs(tokens, true)), table: null };
   const table = tokens[at] as Tokens.Table;
   const cell = (item: Tokens.TableCell, bold: boolean) => plain(safeText(inline(item.tokens, bold)));
   return {
-    rest: tokens
-      .filter((_, index) => index !== at)
-      .map((token) => token.raw)
-      .join(""),
+    // The same blocks without the table. Markdown that is put together again
+    // and read a second time joins the blocks that stood around the table.
+    text: plain(paragraphs(tokens.filter((_, index) => index !== at), true)),
     table: {
       columns: table.header.map((item) => cell(item, false)),
       rows: table.rows.map((row) => row.map((item) => cell(item, true) || null)),
