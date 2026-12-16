@@ -464,6 +464,74 @@ describe("answer figures", () => {
     expect(html).not.toContain("<polyline");
   });
 
+  // The labels that a chart drew under its axis, with the place of each.
+  const axisLabels = (html: string) =>
+    [...html.matchAll(/<text class="bx" x="([\d.]+)" y="\d+">([^<]*)<\/text>/g)].map(
+      ([, x, label]) => ({ x: Number(x), label })
+    );
+  // Half the width of a label, at 5 units a character: near the measured width
+  // of the 10px axis font, and not the measure that the chart itself uses.
+  const half = (label: string) => (label.length * 5) / 2;
+  const touching = (ticks: ReturnType<typeof axisLabels>) =>
+    ticks.filter(
+      (tick, i) =>
+        tick.x - half(tick.label) < 0 ||
+        tick.x + half(tick.label) > 400 ||
+        (i > 0 && tick.x - half(tick.label) < ticks[i - 1].x + half(ticks[i - 1].label))
+    );
+  const MONTHS = [
+    "January", "February", "March", "April", "May", "June",
+    "July", "August", "September", "October", "November", "December",
+  ];
+  const chart = (kind: "lines" | "bars", labels: string[]): Figure => ({
+    kind,
+    title: "Incidents by month",
+    labels,
+    series: [{ name: "Philadelphia", values: labels.map((_, i) => 100 + i) }],
+  });
+  const drawn = (kind: "lines" | "bars", labels: string[]) =>
+    axisLabels(render([answer({ figure: chart(kind, labels), figureOpen: true })]));
+
+  it("draws the axis labels that fit, at a regular step, so that long labels do not touch", () => {
+    // Short labels all fit.
+    const short = MONTHS.map((month) => month.slice(0, 3));
+    expect(drawn("lines", short).map((tick) => tick.label)).toEqual(short);
+    expect(drawn("bars", short).map((tick) => tick.label)).toEqual(short);
+
+    const periods = MONTHS.map((month) => `${month} 2022`);
+    expect(drawn("lines", periods).map((tick) => tick.label)).toEqual([
+      "January 2022", "April 2022", "July 2022", "October 2022",
+    ]);
+    // What production drew on 2026-12-15: twelve labels like this one, on top of each other.
+    const days = short.map((month) => `${month} 1, 2022`);
+    for (const kind of ["lines", "bars"] as const) {
+      for (const labels of [periods, days]) {
+        const ticks = drawn(kind, labels);
+        expect(ticks[0].label).toBe(labels[0]);
+        expect(ticks.length).toBeGreaterThan(2);
+        expect(touching(ticks)).toEqual([]);
+      }
+    }
+  });
+
+  it("keeps every drawn axis label inside the chart and clear of the next, on seeded random labels", () => {
+    let seed = 20261215;
+    function pick(limit: number) {
+      seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
+      return seed % limit;
+    }
+    for (let i = 0; i < 400; i++) {
+      const labels = Array.from({ length: 1 + pick(40) }, (_, at) =>
+        `${at}`.padEnd(1 + pick(18), "abcdefghij"[pick(10)])
+      );
+      for (const kind of ["lines", "bars"] as const) {
+        const ticks = drawn(kind, labels);
+        expect([labels, kind, touching(ticks)]).toEqual([labels, kind, []]);
+        expect(ticks[0]?.label).toBe(labels[0]);
+      }
+    }
+  });
+
   it("keeps tick coordinates finite at large scales", () => {
     const figure: Figure = {
       ...bars,

@@ -44,6 +44,7 @@ import {
   emptyTrace,
   finishedPatch,
   runningPatch,
+  seconds,
   traceStatus,
   type TurnTrace,
 } from "./turn";
@@ -261,17 +262,32 @@ const syncNow = () => {
   end(degraded ? partialReason(undefined, degraded) : null);
 };
 
+/** The agent can work for 20 s and send nothing. Every other field of a
+ *  running answer changes on a frame; its seconds follow the clock. */
+const tick = () => {
+  if (!active) return;
+  try {
+    patchAssistant(active.threadId, active.messageId, {
+      secs: seconds(active.startedAt, Date.now()),
+    });
+  } catch (error) {
+    console.error("The clock of the answer in progress failed", error);
+  }
+};
+
 /** Start mirroring the socket stores. Returns the function that stops it. */
 export function startEngine(): () => void {
   if (stopListening) return stopListening;
   const offWs = wsState.listen(sync);
   const offInsight = insightState.listen(sync);
   const offEnds = wsTurnEnds.listen(sync);
+  const clock = setInterval(tick, 1000);
   sync();
   stopListening = () => {
     offWs();
     offInsight();
     offEnds();
+    clearInterval(clock);
     stopListening = null;
   };
   return stopListening;
