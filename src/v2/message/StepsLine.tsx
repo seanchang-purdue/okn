@@ -36,7 +36,7 @@ export function StepsLine({
   onToggleSteps,
   children,
 }: StepsLineProps) {
-  const { id, steps, stepsOpen, map, secs } = message;
+  const { id, steps, stepsOpen, map, secs, notes } = message;
   if (message.state === "running") {
     return (
       <p className="live">
@@ -52,7 +52,7 @@ export function StepsLine({
       </p>
     );
   }
-  if (!steps.length) return null;
+  if (!steps.length && !notes.length) return null;
   return (
     <>
       <button
@@ -100,6 +100,19 @@ export function StepsLine({
                 )}
               </span>
               <span>{Math.round(step.secs)} s</span>
+            </div>
+          ))}
+          {/* The server sends its routine notes with most answers. They are
+              part of how the answer was made, not a warning above it. */}
+          {notes.map((note, index) => (
+            <div className="step-note" key={index}>
+              <b>{note.title}</b>
+              {note.text
+                .split(/\n{2,}/)
+                .filter(Boolean)
+                .map((line, at) => (
+                  <span key={at}>{line}</span>
+                ))}
             </div>
           ))}
           {children}

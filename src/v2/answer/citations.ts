@@ -121,7 +121,12 @@ function lookup(citations: Iterable<Citation>) {
   return index;
 }
 
-export function answerText(texts: TextInsightBlock[], stats: StatInsightBlock[]) {
+export function answerText(
+  texts: TextInsightBlock[],
+  stats: StatInsightBlock[],
+  // A block whose text the caller already has, for example without its table.
+  written = new Map<TextInsightBlock, string>()
+) {
   const sources: Record<string, NumberSource> = {};
   const used = new Map<NumberSource, Map<string, string>>();
   const mentioned = new Set<string>();
@@ -147,7 +152,7 @@ export function answerText(texts: TextInsightBlock[], stats: StatInsightBlock[])
   const all = lookup(known.values());
   const paragraphs: string[] = [];
   for (const { block, bindings } of blocks) {
-    const text = prose(block.data.markdown);
+    const text = written.get(block) ?? prose(block.data.markdown);
     if (!text) continue;
     // The separate summary stream has no bindings of its own in the store.
     // Use body bindings there only when they identify a single source.

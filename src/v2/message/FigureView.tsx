@@ -64,7 +64,15 @@ function Bars({
   const scale = verticalScale(series, 14, 130);
   const band = (396 - 34) / Math.max(1, labels.length);
   const width = (band * 0.76) / Math.max(1, series.length);
-  const every = Math.ceil(labels.length / 12);
+  const shown = labels.map((label) =>
+    labels.length > 12 && /^\d{4}$/.test(label) ? "'" + label.slice(2) : label
+  );
+  const ticks = new Map(
+    axisTicks(
+      shown,
+      labels.map((_, i) => 34 + i * band + band / 2)
+    ).map((tick) => [tick.index, tick])
+  );
   const grouped = series.length > 1;
   const peak = highlight == null ? null : series[0]?.values[highlight];
   return (
@@ -103,15 +111,9 @@ function Bars({
                 </Fragment>
               );
             })}
-            {i % every === 0 && (
-              <text
-                className="bx"
-                x={(34 + i * band + band / 2).toFixed(1)}
-                y={144}
-              >
-                {labels.length > 12 && /^\d{4}$/.test(label)
-                  ? "'" + label.slice(2)
-                  : label}
+            {ticks.has(i) && (
+              <text className="bx" x={ticks.get(i)!.x.toFixed(1)} y={144}>
+                {shown[i]}
               </text>
             )}
           </Fragment>
@@ -143,6 +145,45 @@ function Bars({
   );
 }
 
+// The 10px axis font is about this wide for each character, in the units of
+// the 400-wide picture.
+const CHAR = 6;
+const LABEL_GAP = 6;
+
+interface Tick {
+  x: number;
+  label: string;
+  index: number;
+}
+
+/** Keep each label inside the picture. Drop one that would then touch the
+ *  label before it. */
+function fitTicks(ticks: Tick[]): Tick[] {
+  const fitted: Tick[] = [];
+  let edge = -Infinity;
+  for (const tick of ticks) {
+    const half = (tick.label.length * CHAR) / 2;
+    const x = Math.min(Math.max(tick.x, half), 400 - half);
+    if (x - half < edge) continue;
+    fitted.push({ ...tick, x });
+    edge = x + half + LABEL_GAP;
+  }
+  return fitted;
+}
+
+/** The labels to draw under an axis with evenly spaced positions: as many as
+ *  fit without touching, at a regular step from the first. */
+function axisTicks(labels: string[], xs: number[]): Tick[] {
+  const widest = Math.max(0, ...labels.map((label) => label.length)) * CHAR;
+  const slot = xs.length > 1 ? xs[1] - xs[0] : 400;
+  const step = Math.max(1, Math.ceil((widest + LABEL_GAP) / slot));
+  return fitTicks(
+    labels
+      .map((label, index) => ({ x: xs[index], label, index }))
+      .filter((tick) => tick.index % step === 0)
+  );
+}
+
 function horizontalScale(labels: string[]) {
   // Year labels preserve the distance between observations, even across gaps.
   const years =
@@ -154,17 +195,13 @@ function horizontalScale(labels: string[]) {
   const last = years ? Math.max(...positions) : labels.length - 1;
   const x = (value: number) =>
     34 + ((392 - 34) * (value - first)) / Math.max(1, last - first);
-  const ticks = [];
-  if (years) {
-    for (let year = Math.ceil(first / 5) * 5; year <= last; year += 5) {
-      ticks.push({ x: x(year), label: String(year) });
-    }
-  } else {
-    for (let i = 0; i < labels.length; i += Math.ceil(labels.length / 12)) {
-      ticks.push({ x: x(i), label: labels[i] });
-    }
+  const places = positions.map(x);
+  if (!years) return { ticks: axisTicks(labels, places), positions: places };
+  const ticks: Tick[] = [];
+  for (let year = Math.ceil(first / 5) * 5; year <= last; year += 5) {
+    ticks.push({ x: x(year), label: String(year), index: ticks.length });
   }
-  return { ticks, positions: positions.map(x) };
+  return { ticks: fitTicks(ticks), positions: places };
 }
 
 function Lines({ labels, series, title }: Extract<Figure, { kind: "lines" }>) {
@@ -295,7 +332,8 @@ export function FigureView({ figure, ...prose }: FigureViewProps) {
             <Icon name="alert" size={12} />
             Unverified
           </span>{" "}
-          Show the {figure.rows.length} rows of {figure.title}
+          Show the {figure.rows.length} rows
+          {figure.title && ` of ${figure.title}`}
         </summary>
         <Table figure={figure} {...prose} />
       </details>
@@ -303,7 +341,7 @@ export function FigureView({ figure, ...prose }: FigureViewProps) {
   }
   return (
     <figure className="fig">
-      <figcaption>{figure.title}</figcaption>
+      {figure.title && <figcaption>{figure.title}</figcaption>}
       {figure.kind === "table" ? (
         <Table figure={figure} {...prose} />
       ) : figure.kind === "lines" ? (

@@ -445,6 +445,7 @@ const AGENT_EVENT_STAGE_MAP: Partial<Record<AgentEventPayload["type"], StatusSta
     "plan.ready": "plan_ready",
     "tool.started": "tool_started",
     "tool.completed": "tool_completed",
+    "validation.started": "validation_started",
     "validation.failed": "validation_failed",
     "synthesis.started": "synthesis_started",
   };

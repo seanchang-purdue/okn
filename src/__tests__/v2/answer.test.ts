@@ -2,6 +2,7 @@ import displayCases from "../displayValueCases.json";
 import { expect, it } from "vitest";
 import type { InsightBlock } from "../../types/insight";
 import { answerFromBlocks, answerFromLegacy, figureOpens, measureName, partialReason } from "../../v2/answer";
+import { prose as flatten } from "../../v2/answer/content";
 
 const block = (type: InsightBlock["type"], data: unknown, id = "block") =>
   ({ id, type, data, timestamp: 0, streaming: false }) as InsightBlock;
@@ -215,6 +216,194 @@ it("reduces Quick markdown to paragraphs and bold, leaving HTML as text", () => 
     followUps: ["Next?", "Where?"],
   });
   expect(answerFromBlocks([prose(content)], "").text).toBe(text);
+});
+
+const legacy = (content: string) => answerFromLegacy({ id: "m", type: "assistant", timestamp: 0, content });
+
+it("turns the table of a Quick answer into the table figure and keeps the sentences as text", () => {
+  // Two answers the legacy route gave in production on 2026-12-15.
+  const ranked =
+    "| Rank | City | Recorded shooting incidents, 2015–2023 |\n|---:|---|---:|\n| 1 | Chicago | 31,790 |\n" +
+    "| 2 | Philadelphia | 15,328 |\n| 3 | New York City | 9,730 |\n| 4 | Cincinnati | 378 |\n\n" +
+    "Cincinnati’s total reflects **2023 only**: the dataset has no Cincinnati records for 2015–2022.";
+  expect(legacy(ranked)).toEqual({
+    ...empty,
+    text: "Cincinnati’s total reflects **2023 only**: the dataset has no Cincinnati records for 2015–2022.",
+    figure: {
+      kind: "table",
+      title: "",
+      columns: ["Rank", "City", "Recorded shooting incidents, 2015–2023"],
+      rows: [
+        ["1", "Chicago", "31,790"],
+        ["2", "Philadelphia", "15,328"],
+        ["3", "New York City", "9,730"],
+        ["4", "Cincinnati", "378"],
+      ],
+    },
+  });
+
+  const compared =
+    "Chicago recorded **906 fewer shooting incidents in 2022** than in 2021, a **20.1% decrease**.\n\n" +
+    "| Year | Recorded shootings | Fatal shootings | Share that were fatal |\n|---|---:|---:|---:|\n" +
+    "| 2021 | 4,512 | 1,060 | 23.49% |\n| 2022 | 3,606 | 886 | 24.57% |\n\n" +
+    "There were **174 fewer fatal shootings** in 2022.";
+  const answer = legacy(compared);
+  expect(answer.text).toBe(
+    "Chicago recorded **906 fewer shooting incidents in 2022** than in 2021, a **20.1% decrease**.\n\n" +
+      "There were **174 fewer fatal shootings** in 2022."
+  );
+  expect(answer.figure).toEqual({
+    kind: "table",
+    title: "",
+    columns: ["Year", "Recorded shootings", "Fatal shootings", "Share that were fatal"],
+    rows: [
+      ["2021", "4,512", "1,060", "23.49%"],
+      ["2022", "3,606", "886", "24.57%"],
+    ],
+  });
+  // A table is the answer, so the page opens it without a click.
+  expect(figureOpens("And how does that compare to 2022?", answer.figure)).toBe(true);
+});
+
+it("keeps one figure for a Quick answer: a second table and a table with no rows stay text", () => {
+  const two = legacy("| A | B |\n|---|---|\n| 1 | 2 |\n\nBetween.\n\n| C | D |\n|---|---|\n| 3 | 4 |");
+  expect(two.figure).toEqual({ kind: "table", title: "", columns: ["A", "B"], rows: [["1", "2"]] });
+  expect(two.text).toBe("Between.\n\nC · D\n\n3 · 4");
+
+  const headerOnly = legacy("Before.\n\n| A | B |\n|---|---|\n\nAfter.");
+  expect(headerOnly.figure).toBeNull();
+  expect(headerOnly.text).toBe("Before.\n\nA · B\n\nAfter.");
+
+  // A table inside a list stays where the sentence around it is.
+  const nested = legacy("- Item\n\n  | A | B |\n  |---|---|\n  | 1 | 2 |");
+  expect(nested.figure).toBeNull();
+  expect(nested.text).toContain("1 · 2");
+});
+
+it("takes a written table as the figure only when the answer has no typed figure, chip or stat", () => {
+  const written = "Totals.\n\n| City | Incidents |\n|---|---:|\n| Chicago | 4512 |\n\nEnd.";
+  const figure = { kind: "table", title: "", columns: ["City", "Incidents"], rows: [["Chicago", "4512"]] };
+  const flat = "Totals.\n\nCity · Incidents\n\nChicago · 4512\n\nEnd.";
+
+  // The path of the page: the legacy stream arrives as one text block.
+  expect(answerFromBlocks([prose(written)], "")).toEqual({ ...empty, text: "Totals.\n\nEnd.", figure });
+  // Only the first text block with a table gives it up.
+  const two = answerFromBlocks([prose("Intro."), prose(written, {}), prose("| A |\n|---|\n| 1 |")], "");
+  expect(two.figure).toEqual(figure);
+  expect(two.text).toBe("Intro.\n\nTotals.\n\nEnd.\n\nA\n\n1");
+
+  // A typed table or chart block is the figure; the written table stays text.
+  const typed = answerFromBlocks(
+    [prose(written), block("table", { caption: "Typed", columns: ["x"], rows: [[1]] })],
+    ""
+  );
+  expect(typed.figure).toEqual({ kind: "table", title: "Typed", columns: ["X"], rows: [[1]] });
+  expect(typed.text).toBe(flat);
+
+  // Numbers that the server bound to a source stay in the text, where they are chips.
+  const bound = answerFromBlocks([prose(written.replace("4512", "{{shooting_count}}"), counts)], "");
+  expect(bound.figure).toBeNull();
+  expect(bound.text).toContain("City · Incidents");
+  const withStat = answerFromBlocks(
+    [prose(written), block("stat", { label: "Incidents", value: 4512 })],
+    ""
+  );
+  expect(withStat.figure).toBeNull();
+  expect(withStat.text).toContain("City · Incidents");
+});
+
+const cityTable = "| City | Count |\n|---|---|\n| Chicago | 4,512 |\n\n";
+const cityFigure = { kind: "table", title: "", columns: ["City", "Count"], rows: [["Chicago", "4,512"]] };
+// The text of the same markdown with its table flattened, less the lines of that table.
+const lessCityTable = (markdown: string) =>
+  flatten(markdown)
+    .split("\n\n")
+    .filter((line) => line !== "City · Count" && line !== "Chicago · 4,512")
+    .join("\n\n");
+// The two paths that take a written table.
+const taken = (markdown: string) => [legacy(markdown), answerFromBlocks([prose(markdown)], "")];
+
+it("does not join the paragraphs around a table when it takes the table out", () => {
+  const query = "SELECT city, COUNT(*) FROM incidents GROUP BY city;";
+  // A hard line break above the table must not pull the query into the sentence.
+  for (const answer of taken("Here is the count by city:  \n" + cityTable + query)) {
+    expect(answer).toEqual({ ...empty, text: "Here is the count by city:", figure: cityFigure });
+  }
+  for (const answer of taken("Intro `x\n" + cityTable + "SELECT * FROM incidents WHERE city = 'x'`")) {
+    expect(answer.text).not.toContain("SELECT");
+  }
+  // The sentence above the table must not be lost with the paragraph below it.
+  for (const after of ["With 4,512 incidents, Chicago leads.", "Select a city on the map to see its tracts."]) {
+    for (const answer of taken("Here is the count by city:\n" + cityTable + after)) {
+      expect(answer).toEqual({ ...empty, text: "Here is the count by city:", figure: cityFigure });
+    }
+  }
+  // Two indented code blocks around the table stay two blocks.
+  for (const answer of taken("    first block\n\n" + cityTable + "    With the second block")) {
+    expect(answer).toEqual({ ...empty, text: "first block", figure: cityFigure });
+  }
+  // A line of = or - below the table does not turn the line above the table into a heading.
+  for (const answer of taken("Totals\n" + cityTable + "===")) {
+    expect(answer).toEqual({ ...empty, text: "Totals\n\n===", figure: cityFigure });
+  }
+});
+
+it("takes only the table out of the text, on seeded random markdown around it", () => {
+  let seed = 20261215;
+  function pick(limit: number) {
+    seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
+    return seed % limit;
+  }
+  const lines = [
+    "Here is the count by city:  ",
+    "The count by city:\\",
+    "With 4,512 incidents, Chicago leads.",
+    "Select a city on the map.",
+    "SELECT city FROM incidents;",
+    "    indented code",
+    "    With indented code",
+    "===",
+    "---",
+    "Intro `x",
+    "y` end.",
+    "**bold starts",
+    "ends** here.",
+    "- item",
+    "> quote",
+    "1. one",
+    "Plain sentence.",
+    "```",
+    "[ref]: https://example.org",
+    "<div>",
+    "",
+  ];
+  const some = () => Array.from({ length: pick(4) }, () => lines[pick(lines.length)] + "\n".repeat(1 + pick(2)));
+  let tables = 0;
+  for (let i = 0; i < 3000; i++) {
+    const markdown = [...some(), cityTable, ...some()].join("");
+    for (const answer of taken(markdown)) {
+      if (answer.figure) tables++;
+      expect([markdown, answer.text]).toEqual([markdown, answer.figure ? lessCityTable(markdown) : flatten(markdown)]);
+    }
+  }
+  // The table is the figure in most of these; inside a fence, a list or HTML it stays text.
+  expect(tables).toBeGreaterThan(3000);
+});
+
+it("cleans the cells of a Quick table like the text: no chip, no query text, bold kept", () => {
+  const answer = legacy(
+    "| City | [[count]] | Note |\n|---|---|---|\n| **Chicago** | [[fatal]] | `SELECT 1` |\n| [Cincinnati](https://example.org) |  | _fine_ |"
+  );
+  expect(answer.figure).toEqual({
+    kind: "table",
+    title: "",
+    columns: ["City", "[count]", "Note"],
+    rows: [
+      ["**Chicago**", "[fatal]", null],
+      ["Cincinnati", null, "fine"],
+    ],
+  });
+  expect(answer.text).toBe("");
 });
 
 it("drops query text even in markdown, number metadata and nested map parameters", () => {

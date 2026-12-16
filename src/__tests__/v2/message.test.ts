@@ -233,18 +233,26 @@ describe("MessageList", () => {
     expect(html).not.toContain("SELECT");
   });
 
-  it("renders both caveat tones before the answer", () => {
-    const html = render([
-      answer({
-        notes: [
-          { tone: "warn", title: "Partial year", text: "Ends in September." },
-          { tone: "info", title: "Coverage", text: "Chicago only." },
-        ],
-      }),
-    ]);
-    expect(html).toMatch(
-      /class="callout warn"><svg class="ic" width="15".*<b>Partial year<\/b><span>Ends in September\.<\/span>.*class="callout info"><svg class="ic" width="15".*<b>Coverage<\/b><span>Chicago only\.<\/span>.*class="say"/
+  it("keeps caveats out of the answer and lists them with the steps when expanded", () => {
+    const notes = [
+      { tone: "warn", title: "Partial year", text: "Ends in September.\n\nUse with care." },
+      { tone: "info", title: "Coverage", text: "Chicago only." },
+    ] as const;
+    // Closed, which is how an answer arrives: no box and no caveat text.
+    const closed = render([answer({ notes: [...notes] })]);
+    expect(closed).not.toContain("callout");
+    expect(closed).not.toContain("Partial year");
+    expect(closed).toMatch(/class="work"[^>]*aria-expanded="false"/);
+
+    const open = render([answer({ notes: [...notes], stepsOpen: true })]);
+    expect(open).not.toContain("callout");
+    expect(open).toMatch(
+      /class="steps">.*Read the question.*<div class="step-note"><b>Partial year<\/b><span>Ends in September\.<\/span><span>Use with care\.<\/span><\/div><div class="step-note"><b>Coverage<\/b><span>Chicago only\.<\/span><\/div>.*class="say"/
     );
+    // An answer with caveats and no step still has the line that opens them.
+    const noSteps = render([answer({ notes: [...notes], steps: [], stepsOpen: true })]);
+    expect(noSteps).toContain('class="work"');
+    expect(noSteps).toContain("<b>Coverage</b>");
   });
 
   it.each([
@@ -288,6 +296,20 @@ describe("MessageList", () => {
       /<details class="rows"><summary><span class="pill warn">.*Unverified<\/span> Show the 2 rows of Top tracts<\/summary><div class="tbl">/
     );
     expect(html).not.toContain("<figure");
+  });
+
+  it("draws a table that has no title without an empty caption", () => {
+    const untitled: Figure = { ...table, title: "" };
+    const html = render([
+      answer({ depth: "quick", checked: false, figure: untitled, figureOpen: true, figureAuto: true }),
+    ]);
+    expect(html).toContain('<figure class="fig"><div class="tbl"><table>');
+    expect(html).not.toContain("<figcaption>");
+
+    const partial = answer({ state: "partial", reason: "query_failed", checked: false });
+    expect(render([{ ...partial, figure: untitled, figureOpen: true }])).toMatch(
+      /Unverified<\/span> Show the 2 rows<\/summary>/
+    );
   });
 
   it("offers only a plain retry for a stopped Quick answer", () => {
@@ -440,6 +462,74 @@ describe("answer figures", () => {
       '<circle cx="213.0" cy="10.0" r="2" style="fill:var(--c1)"'
     );
     expect(html).not.toContain("<polyline");
+  });
+
+  // The labels that a chart drew under its axis, with the place of each.
+  const axisLabels = (html: string) =>
+    [...html.matchAll(/<text class="bx" x="([\d.]+)" y="\d+">([^<]*)<\/text>/g)].map(
+      ([, x, label]) => ({ x: Number(x), label })
+    );
+  // Half the width of a label, at 5 units a character: near the measured width
+  // of the 10px axis font, and not the measure that the chart itself uses.
+  const half = (label: string) => (label.length * 5) / 2;
+  const touching = (ticks: ReturnType<typeof axisLabels>) =>
+    ticks.filter(
+      (tick, i) =>
+        tick.x - half(tick.label) < 0 ||
+        tick.x + half(tick.label) > 400 ||
+        (i > 0 && tick.x - half(tick.label) < ticks[i - 1].x + half(ticks[i - 1].label))
+    );
+  const MONTHS = [
+    "January", "February", "March", "April", "May", "June",
+    "July", "August", "September", "October", "November", "December",
+  ];
+  const chart = (kind: "lines" | "bars", labels: string[]): Figure => ({
+    kind,
+    title: "Incidents by month",
+    labels,
+    series: [{ name: "Philadelphia", values: labels.map((_, i) => 100 + i) }],
+  });
+  const drawn = (kind: "lines" | "bars", labels: string[]) =>
+    axisLabels(render([answer({ figure: chart(kind, labels), figureOpen: true })]));
+
+  it("draws the axis labels that fit, at a regular step, so that long labels do not touch", () => {
+    // Short labels all fit.
+    const short = MONTHS.map((month) => month.slice(0, 3));
+    expect(drawn("lines", short).map((tick) => tick.label)).toEqual(short);
+    expect(drawn("bars", short).map((tick) => tick.label)).toEqual(short);
+
+    const periods = MONTHS.map((month) => `${month} 2022`);
+    expect(drawn("lines", periods).map((tick) => tick.label)).toEqual([
+      "January 2022", "April 2022", "July 2022", "October 2022",
+    ]);
+    // What production drew on 2026-12-15: twelve labels like this one, on top of each other.
+    const days = short.map((month) => `${month} 1, 2022`);
+    for (const kind of ["lines", "bars"] as const) {
+      for (const labels of [periods, days]) {
+        const ticks = drawn(kind, labels);
+        expect(ticks[0].label).toBe(labels[0]);
+        expect(ticks.length).toBeGreaterThan(2);
+        expect(touching(ticks)).toEqual([]);
+      }
+    }
+  });
+
+  it("keeps every drawn axis label inside the chart and clear of the next, on seeded random labels", () => {
+    let seed = 20261215;
+    function pick(limit: number) {
+      seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
+      return seed % limit;
+    }
+    for (let i = 0; i < 400; i++) {
+      const labels = Array.from({ length: 1 + pick(40) }, (_, at) =>
+        `${at}`.padEnd(1 + pick(18), "abcdefghij"[pick(10)])
+      );
+      for (const kind of ["lines", "bars"] as const) {
+        const ticks = drawn(kind, labels);
+        expect([labels, kind, touching(ticks)]).toEqual([labels, kind, []]);
+        expect(ticks[0]?.label).toBe(labels[0]);
+      }
+    }
   });
 
   it("keeps tick coordinates finite at large scales", () => {

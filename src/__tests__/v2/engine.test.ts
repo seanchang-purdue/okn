@@ -161,6 +161,106 @@ describe("a question on the Full depth", () => {
     ]);
   });
 
+  it("counts the seconds of a running answer while the server is silent", async () => {
+    const page = await openPage();
+    const socket = lastSocket();
+    page.engine.ask(QUESTION);
+    socket.receive(event("plan.started", { message: "planning" }));
+    expect(answer(page).secs).toBe(0);
+
+    // The agent sends nothing for about 20 s while it works.
+    vi.advanceTimersByTime(7_000);
+    expect(answer(page)).toMatchObject({ state: "running", secs: 7 });
+    vi.advanceTimersByTime(12_000);
+    expect(answer(page)).toMatchObject({ state: "running", secs: 19 });
+    // The steps are the server's; the clock adds none and closes none.
+    expect(answer(page).steps.map((step) => step.state)).toEqual(["running"]);
+
+    socket.receive(BLOCKS);
+    socket.receive(event("synthesis.started", { message: "synthesizing" }));
+    socket.receive(DELTA);
+    socket.receive(DELTA_END);
+    socket.receive(COMPLETED);
+    vi.advanceTimersByTime(2_000);
+    const done = answer(page);
+    expect(done.state).toBe("done");
+    // A finished answer keeps its time.
+    vi.advanceTimersByTime(30_000);
+    expect(answer(page).secs).toBe(done.secs);
+  });
+
+  it("stops counting when the reader stops the answer", async () => {
+    const page = await openPage();
+    page.engine.ask(QUESTION);
+    lastSocket().receive(event("plan.started", { message: "planning" }));
+    vi.advanceTimersByTime(3_000);
+    page.engine.stop();
+    const stopped = answer(page);
+    expect(stopped).toMatchObject({ state: "stopped", secs: 3 });
+    vi.advanceTimersByTime(30_000);
+    expect(answer(page).secs).toBe(3);
+  });
+
+  it("shows the agent's work as steps in plain words, in the order of the frames", async () => {
+    const page = await openPage();
+    const socket = lastSocket();
+    page.engine.ask(QUESTION);
+    const labels = () => answer(page).steps.map((step) => step.label);
+    const states = () => answer(page).steps.map((step) => step.state);
+
+    socket.receive(event("plan.started", { message: "planning" }));
+    expect(labels()).toEqual(["Planning the answer"]);
+    vi.advanceTimersByTime(8_000);
+    socket.receive(event("tool.started", { message: "finding_data" }));
+    expect(labels()).toEqual(["Planning the answer", "Finding data"]);
+    expect(states()).toEqual(["done", "running"]);
+    expect(answer(page).steps[0].secs).toBe(8);
+    socket.receive(event("tool.completed", { message: "reading_results" }));
+    socket.receive(event("validation.started", { message: "checking" }));
+    // The check sent the agent back for more data.
+    socket.receive(event("tool.started", { message: "finding_data" }));
+    socket.receive(event("tool.completed", { message: "reading_results" }));
+    socket.receive(event("validation.started", { message: "checking" }));
+    socket.receive(BLOCKS);
+    socket.receive(event("synthesis.started", { message: "synthesizing" }));
+    expect(labels()).toEqual([
+      "Planning the answer",
+      "Finding data",
+      "Reading the results",
+      "Checking the numbers",
+      "Finding data",
+      "Reading the results",
+      "Checking the numbers",
+      "Writing the answer",
+    ]);
+    expect(answer(page).state).toBe("running");
+
+    socket.receive(DELTA);
+    socket.receive(DELTA_END);
+    socket.receive(COMPLETED);
+    vi.advanceTimersByTime(2_000);
+    expect(answer(page).state).toBe("done");
+    expect(states().every((state) => state === "done")).toBe(true);
+  });
+
+  it("never shows the text of a step event, only the page's own label for it", async () => {
+    const page = await openPage();
+    const socket = lastSocket();
+    page.engine.ask(QUESTION);
+    const query = "SELECT * FROM analytics.vw_incidents";
+    socket.receive(event("plan.started", { message: query }));
+    socket.receive(event("tool.started", { message: query, subStep: query, query }));
+    socket.receive(event("tool.completed", { message: query }));
+    socket.receive(event("validation.started", { message: query }));
+    expect(JSON.stringify(answer(page).steps)).not.toContain("SELECT");
+    expect(answer(page).steps.map((step) => step.label)).toEqual([
+      "Planning the answer",
+      "Finding data",
+      "Reading the results",
+      "Checking the numbers",
+    ]);
+  });
+
   it("finishes as a checked answer with its number as a chip", async () => {
     const page = await openPage();
     const socket = lastSocket();
@@ -414,6 +514,36 @@ describe("the end of an answer on the Quick depth", () => {
       state: "done",
       text: "About 4,500.",
       followUps: ["Show it by year", "What share were fatal?"],
+    });
+  });
+
+  it("draws the table of a Quick answer as its figure, not as lines of text", async () => {
+    // What the legacy route streamed in production on 2026-12-15, in two chunks.
+    const { page, legacy } = await quickPage();
+    legacy.receive(
+      stream("| Rank | City | Incidents |\n|---:|---|---:|\n| 1 | Chicago | 31,790 |\n")
+    );
+    legacy.receive(
+      stream("| 2 | Philadelphia | 15,328 |\n\nCincinnati has records for **2023 only**.")
+    );
+    legacy.receive(stream("", true));
+    legacy.receive(complete);
+
+    expect(answer(page)).toMatchObject({
+      state: "done",
+      checked: false,
+      text: "Cincinnati has records for **2023 only**.",
+      figure: {
+        kind: "table",
+        title: "",
+        columns: ["Rank", "City", "Incidents"],
+        rows: [
+          ["1", "Chicago", "31,790"],
+          ["2", "Philadelphia", "15,328"],
+        ],
+      },
+      figureOpen: true,
+      figureAuto: true,
     });
   });
 

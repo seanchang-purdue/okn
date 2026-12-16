@@ -68,13 +68,46 @@ function inline(tokens: Token[], bold: boolean) {
   return tokens.map((token) => render(token, bold)).join("");
 }
 
-export function prose(markdown: string, bold = true): string {
-  if (!markdown || typeof markdown !== "string") return "";
-  // Only the citation pass may create [[id]] references.
-  return paragraphs(marked.lexer(markdown), bold)
+// Only the citation pass may create [[id]] references.
+function plain(text: string): string {
+  return text
     .replace(/(?<!\n)\n(?!\n)/g, " ")
     .replace(/\[{2,}/g, "[")
     .replace(/\]{2,}/g, "]");
+}
+
+export function prose(markdown: string, bold = true): string {
+  if (!markdown || typeof markdown !== "string") return "";
+  return plain(paragraphs(marked.lexer(markdown), bold));
+}
+
+export interface ProseTable {
+  columns: string[];
+  rows: Array<Array<string | null>>;
+}
+
+/**
+ * The first table of an answer's markdown, with the text of everything else.
+ * The legacy route writes a table inside its text; the page draws it as the
+ * answer's figure instead of as lines of text.
+ */
+export function takeTable(markdown: string): { text: string; table: ProseTable | null } {
+  if (!markdown || typeof markdown !== "string") return { text: "", table: null };
+  const tokens = marked.lexer(markdown);
+  // A table inside a list or a quote belongs to its sentence and stays text.
+  const at = tokens.findIndex((token) => token.type === "table" && token.rows.length > 0);
+  if (at < 0) return { text: plain(paragraphs(tokens, true)), table: null };
+  const table = tokens[at] as Tokens.Table;
+  const cell = (item: Tokens.TableCell, bold: boolean) => plain(safeText(inline(item.tokens, bold)));
+  return {
+    // The same blocks without the table. Markdown that is put together again
+    // and read a second time joins the blocks that stood around the table.
+    text: plain(paragraphs(tokens.filter((_, index) => index !== at), true)),
+    table: {
+      columns: table.header.map((item) => cell(item, false)),
+      rows: table.rows.map((row) => row.map((item) => cell(item, true) || null)),
+    },
+  };
 }
 
 export function measureName(column: string): string {
