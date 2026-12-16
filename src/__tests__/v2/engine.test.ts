@@ -201,6 +201,66 @@ describe("a question on the Full depth", () => {
     expect(answer(page).secs).toBe(3);
   });
 
+  it("shows the agent's work as steps in plain words, in the order of the frames", async () => {
+    const page = await openPage();
+    const socket = lastSocket();
+    page.engine.ask(QUESTION);
+    const labels = () => answer(page).steps.map((step) => step.label);
+    const states = () => answer(page).steps.map((step) => step.state);
+
+    socket.receive(event("plan.started", { message: "planning" }));
+    expect(labels()).toEqual(["Planning the answer"]);
+    vi.advanceTimersByTime(8_000);
+    socket.receive(event("tool.started", { message: "finding_data" }));
+    expect(labels()).toEqual(["Planning the answer", "Finding data"]);
+    expect(states()).toEqual(["done", "running"]);
+    expect(answer(page).steps[0].secs).toBe(8);
+    socket.receive(event("tool.completed", { message: "reading_results" }));
+    socket.receive(event("validation.started", { message: "checking" }));
+    // The check sent the agent back for more data.
+    socket.receive(event("tool.started", { message: "finding_data" }));
+    socket.receive(event("tool.completed", { message: "reading_results" }));
+    socket.receive(event("validation.started", { message: "checking" }));
+    socket.receive(BLOCKS);
+    socket.receive(event("synthesis.started", { message: "synthesizing" }));
+    expect(labels()).toEqual([
+      "Planning the answer",
+      "Finding data",
+      "Reading the results",
+      "Checking the numbers",
+      "Finding data",
+      "Reading the results",
+      "Checking the numbers",
+      "Writing the answer",
+    ]);
+    expect(answer(page).state).toBe("running");
+
+    socket.receive(DELTA);
+    socket.receive(DELTA_END);
+    socket.receive(COMPLETED);
+    vi.advanceTimersByTime(2_000);
+    expect(answer(page).state).toBe("done");
+    expect(states().every((state) => state === "done")).toBe(true);
+  });
+
+  it("never shows the text of a step event, only the page's own label for it", async () => {
+    const page = await openPage();
+    const socket = lastSocket();
+    page.engine.ask(QUESTION);
+    const query = "SELECT * FROM analytics.vw_incidents";
+    socket.receive(event("plan.started", { message: query }));
+    socket.receive(event("tool.started", { message: query, subStep: query, query }));
+    socket.receive(event("tool.completed", { message: query }));
+    socket.receive(event("validation.started", { message: query }));
+    expect(JSON.stringify(answer(page).steps)).not.toContain("SELECT");
+    expect(answer(page).steps.map((step) => step.label)).toEqual([
+      "Planning the answer",
+      "Finding data",
+      "Reading the results",
+      "Checking the numbers",
+    ]);
+  });
+
   it("finishes as a checked answer with its number as a chip", async () => {
     const page = await openPage();
     const socket = lastSocket();

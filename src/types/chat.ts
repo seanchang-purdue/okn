@@ -94,6 +94,7 @@ export type StatusStage =
   | "plan_ready"
   | "tool_started"
   | "tool_completed"
+  | "validation_started"
   | "validation_failed"
   | "synthesis_started"
   // Phase 1: Query Understanding & Planning
@@ -278,6 +279,7 @@ export type AgentEventType =
   | "plan.ready"
   | "tool.started"
   | "tool.completed"
+  | "validation.started"
   | "validation.failed"
   | "synthesis.started"
   | "block.stream.delta"
