@@ -233,18 +233,26 @@ describe("MessageList", () => {
     expect(html).not.toContain("SELECT");
   });
 
-  it("renders both caveat tones before the answer", () => {
-    const html = render([
-      answer({
-        notes: [
-          { tone: "warn", title: "Partial year", text: "Ends in September." },
-          { tone: "info", title: "Coverage", text: "Chicago only." },
-        ],
-      }),
-    ]);
-    expect(html).toMatch(
-      /class="callout warn"><svg class="ic" width="15".*<b>Partial year<\/b><span>Ends in September\.<\/span>.*class="callout info"><svg class="ic" width="15".*<b>Coverage<\/b><span>Chicago only\.<\/span>.*class="say"/
+  it("keeps caveats out of the answer and lists them with the steps when expanded", () => {
+    const notes = [
+      { tone: "warn", title: "Partial year", text: "Ends in September.\n\nUse with care." },
+      { tone: "info", title: "Coverage", text: "Chicago only." },
+    ] as const;
+    // Closed, which is how an answer arrives: no box and no caveat text.
+    const closed = render([answer({ notes: [...notes] })]);
+    expect(closed).not.toContain("callout");
+    expect(closed).not.toContain("Partial year");
+    expect(closed).toMatch(/class="work"[^>]*aria-expanded="false"/);
+
+    const open = render([answer({ notes: [...notes], stepsOpen: true })]);
+    expect(open).not.toContain("callout");
+    expect(open).toMatch(
+      /class="steps">.*Read the question.*<div class="step-note"><b>Partial year<\/b><span>Ends in September\.<\/span><span>Use with care\.<\/span><\/div><div class="step-note"><b>Coverage<\/b><span>Chicago only\.<\/span><\/div>.*class="say"/
     );
+    // An answer with caveats and no step still has the line that opens them.
+    const noSteps = render([answer({ notes: [...notes], steps: [], stepsOpen: true })]);
+    expect(noSteps).toContain('class="work"');
+    expect(noSteps).toContain("<b>Coverage</b>");
   });
 
   it.each([

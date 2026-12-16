@@ -153,15 +153,6 @@ export function AssistantMessageView({
         <StepsLine message={message} onToggleSteps={onToggleSteps}>
           {!keep && actions}
         </StepsLine>
-        {message.notes.map((note, index) => (
-          <div className={`callout ${note.tone}`} key={index}>
-            <Icon name={note.tone === "warn" ? "alert" : "info"} size={15} />
-            <div>
-              <b>{note.title}</b>
-              <span>{note.text}</span>
-            </div>
-          </div>
-        ))}
         {state === "partial" ? (
           <PartialAnswer message={message} />
         ) : state === "stopped" ? (

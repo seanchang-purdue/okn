@@ -123,16 +123,13 @@ button.work:hover, button.work[aria-expanded="true"] { color: var(--fg); }
 .meta .link { color: var(--muted-fg); }
 .steps { display: grid; gap: 4px; padding: 12px 14px; border-radius: var(--r); background: var(--side); font-size: 12px; }
 .steps .meta { margin-top: 4px; padding-top: 8px; border-top: 1px solid var(--border); }
+.step-note { display: grid; gap: 3px; margin-top: 4px; padding-top: 8px; border-top: 1px solid var(--border); color: var(--muted-fg); line-height: 1.5; } .step-note b { font-weight: 600; }
 .step { display: grid; grid-template-columns: 16px minmax(0, 1fr) auto; gap: 6px; color: var(--muted-fg); } .step i { font-style: normal; } .step[data-state="failed"] b { color: var(--warn); }
 .spin { display: inline-block; width: 11px; height: 11px; border-radius: 50%; border: 2px solid var(--border); border-top-color: var(--fg); animation: spin .8s linear infinite; }
 
 .follow { display: flex; flex-wrap: wrap; gap: 6px; }
 .sugg { border: 1px solid var(--border); background: var(--bg); border-radius: var(--pill); padding: 6px 14px; font-size: 12.5px; font-weight: 500; }
 .sugg:hover { background: var(--muted); border-color: var(--muted); } .sugg:disabled, .starter:disabled { opacity: .5; cursor: not-allowed; }
-.callout { display: grid; grid-template-columns: auto 1fr; gap: 10px; padding: 11px 14px; border-radius: var(--r); font-size: 12.5px; line-height: 1.5; }
-.callout.warn { background: var(--warn-bg); color: #78350f; } .callout.warn .ic { color: var(--warn); margin-top: 2px; }
-.callout.info { background: var(--info-bg); color: #1e3a8a; } .callout.info .ic { color: var(--info); margin-top: 2px; }
-.callout b { display: block; } .callout span { display: block; }
 .caveat { margin: 0; font-size: 12px; color: var(--warn); display: flex; gap: 6px; align-items: center; }
 .pill { display: inline-flex; align-items: center; gap: 4px; padding: 2px 9px; border-radius: var(--pill); font-size: 11.5px; font-weight: 600; background: var(--muted); color: var(--fg); white-space: nowrap; }
 .pill.warn { background: var(--warn-bg); color: var(--warn); } .pill.ok, .pill.info { background: var(--info-bg); color: var(--info); }
