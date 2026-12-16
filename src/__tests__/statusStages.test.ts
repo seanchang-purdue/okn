@@ -23,6 +23,7 @@ describe("getStageInfo", () => {
       "plan_ready",
       "tool_started",
       "tool_completed",
+      "validation_started",
       "validation_failed",
       "synthesis_started",
       "classifying_query",
