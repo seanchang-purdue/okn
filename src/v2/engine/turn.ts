@@ -38,7 +38,8 @@ export const emptyTrace = (now: number): TurnTrace => ({
 // nothing else has been said yet.
 const HEARTBEAT: StatusStage = "agent_thinking";
 
-const seconds = (from: number, to: number) =>
+/** The time between two clock readings, in seconds with one decimal. */
+export const seconds = (from: number, to: number) =>
   Math.max(0, Math.round((to - from) / 100) / 10);
 
 // The agent's lifecycle arrives as events. Its one direct status frame with this

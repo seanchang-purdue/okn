@@ -161,6 +161,46 @@ describe("a question on the Full depth", () => {
     ]);
   });
 
+  it("counts the seconds of a running answer while the server is silent", async () => {
+    const page = await openPage();
+    const socket = lastSocket();
+    page.engine.ask(QUESTION);
+    socket.receive(event("plan.started", { message: "planning" }));
+    expect(answer(page).secs).toBe(0);
+
+    // The agent sends nothing for about 20 s while it works.
+    vi.advanceTimersByTime(7_000);
+    expect(answer(page)).toMatchObject({ state: "running", secs: 7 });
+    vi.advanceTimersByTime(12_000);
+    expect(answer(page)).toMatchObject({ state: "running", secs: 19 });
+    // The steps are the server's; the clock adds none and closes none.
+    expect(answer(page).steps.map((step) => step.state)).toEqual(["running"]);
+
+    socket.receive(BLOCKS);
+    socket.receive(event("synthesis.started", { message: "synthesizing" }));
+    socket.receive(DELTA);
+    socket.receive(DELTA_END);
+    socket.receive(COMPLETED);
+    vi.advanceTimersByTime(2_000);
+    const done = answer(page);
+    expect(done.state).toBe("done");
+    // A finished answer keeps its time.
+    vi.advanceTimersByTime(30_000);
+    expect(answer(page).secs).toBe(done.secs);
+  });
+
+  it("stops counting when the reader stops the answer", async () => {
+    const page = await openPage();
+    page.engine.ask(QUESTION);
+    lastSocket().receive(event("plan.started", { message: "planning" }));
+    vi.advanceTimersByTime(3_000);
+    page.engine.stop();
+    const stopped = answer(page);
+    expect(stopped).toMatchObject({ state: "stopped", secs: 3 });
+    vi.advanceTimersByTime(30_000);
+    expect(answer(page).secs).toBe(3);
+  });
+
   it("finishes as a checked answer with its number as a chip", async () => {
     const page = await openPage();
     const socket = lastSocket();
