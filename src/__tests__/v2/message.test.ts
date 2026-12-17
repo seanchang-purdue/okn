@@ -9,6 +9,7 @@ import type {
   ThreadMessage,
 } from "@/v2/contracts";
 import { MessageList, StepsLine, type MessageListProps } from "@/v2/message";
+import { ROW_LIMIT, shownRows } from "@/v2/message/FigureView";
 
 const source: NumberSource = {
   id: "fatal_count",
@@ -399,6 +400,47 @@ describe("answer figures", () => {
     expect(html).toContain(
       '&lt;b&gt;</td><td class="r">5</td><td class="r"></td>'
     );
+  });
+
+  it("opens a long table on its first 10 rows and offers the rest", () => {
+    const long = (count: number): Extract<Figure, { kind: "table" }> => ({
+      kind: "table",
+      title: "Businesses",
+      columns: ["Name", "Tract"],
+      rows: Array.from({ length: count }, (_, i) => [`Business ${i + 1}`, "42101036900"]),
+    });
+    const body = (html: string) => html.match(/<tr><td/g) ?? [];
+    const draw = (figure: Figure) =>
+      render([answer({ text: "", figure, figureOpen: true })]);
+
+    const html = draw(long(24));
+    expect(ROW_LIMIT).toBe(10);
+    expect(body(html)).toHaveLength(10);
+    expect(html).toContain("Business 10<");
+    expect(html).not.toContain("Business 11<");
+    expect(html).toMatch(
+      /<\/table><button type="button" class="tbl-more" aria-expanded="false">Show all 24 rows<svg/
+    );
+
+    // At the limit and below it, the table is whole and has no button.
+    for (const count of [1, 9, 10]) {
+      const short = draw(long(count));
+      expect(body(short)).toHaveLength(count);
+      expect(short).not.toContain("tbl-more");
+    }
+    expect(body(draw(long(11)))).toHaveLength(10);
+
+    const rows = long(24).rows;
+    expect(shownRows(rows, false)).toEqual(rows.slice(0, 10));
+    expect(shownRows(rows, true)).toBe(rows);
+    expect(shownRows(rows.slice(0, 10), false)).toHaveLength(10);
+
+    // Unverified rows open the same way, inside their own disclosure.
+    const partial = answer({ state: "partial", reason: "query_failed", checked: false });
+    const unverified = render([{ ...partial, figure: long(24), figureOpen: true }]);
+    expect(unverified).toContain("Show the 24 rows of Businesses");
+    expect(body(unverified)).toHaveLength(10);
+    expect(unverified).toContain("Show all 24 rows");
   });
 
   it("labels the peak in text even when the chart is crowded", () => {

@@ -96,7 +96,7 @@ describe("Map toolbar", () => {
     expect(html).not.toMatch(/Base map|Mapbox|Stand-in|Demo|radio/);
   });
 
-  it("defaults to all years, shows the scope note, and offers a reset", () => {
+  it("opens on the period that the map shows, with the scope note and a reset", () => {
     const html = render(h(FiltersMenu, toolbar));
     expect(html).toContain('<p class="menu-h">Map filters</p>');
     expect(html).toContain(
@@ -106,25 +106,30 @@ describe("Map toolbar", () => {
       '<div class="menu-row"><label>From<select class="input" id="fy0">'
     );
     expect(html).toContain('<label>To<select class="input" id="fy1">');
-    expect(html.match(/<option /g)).toHaveLength(42);
-    expect(html.match(/selected="">\d{4}/g)).toEqual([
-      'selected="">2006',
-      'selected="">2026',
+    // The map opens on the last 3 years, so the menu must not read 2006 to 2026.
+    expect(html.match(/selected="">[^<]+/g)).toEqual([
+      'selected="">Last 3 years',
+      'selected="">Today',
     ]);
+    expect(html.match(/<option /g)).toHaveLength(44);
     expect(html).toContain(
       "Fatal incidents only<small>New York has no fatal flag</small>"
     );
     expect(html).not.toContain("checked=");
-    expect(html).toContain("All years, all incidents</button>");
+    expect(html).toContain("Last 3 years, all incidents</button>");
+    expect(html).not.toContain("All years");
   });
 
   it("reflects both bounds and fatal status and sorts crossed years", () => {
     const filters = { fatalOnly: true, fromYear: 2019, toYear: 2023 };
     const html = render(h(FiltersMenu, { ...toolbar, filters }));
-    expect(html.match(/selected="">\d{4}/g)).toEqual([
+    expect(html.match(/selected="">[^<]+/g)).toEqual([
       'selected="">2019',
       'selected="">2023',
     ]);
+    // "Today" belongs to the last 3 years only.
+    expect(html.match(/<option /g)).toHaveLength(43);
+    expect(html).not.toContain("Today");
     expect(html).toMatch(/<input [^>]*id="ffatal"[^>]*checked=""/);
     expect(orderYears({ ...filters, fromYear: 2023, toYear: 2019 })).toEqual(
       filters
@@ -139,21 +144,45 @@ describe("Map toolbar", () => {
     });
   });
 
-  it("uses open bounds at the first and last year, even after crossing the range", () => {
+  it("shows the whole range as years when the reader chose it", () => {
+    const filters = { fatalOnly: false, fromYear: 2006, toYear: 2026 };
+    const html = render(h(FiltersMenu, { ...toolbar, filters }));
+    expect(html.match(/selected="">[^<]+/g)).toEqual([
+      'selected="">2006',
+      'selected="">2026',
+    ]);
+  });
+
+  it("stores the years a reader picks, and the last 3 years as no year", () => {
+    const recent = { fromYear: null, toYear: null, fatalOnly: true };
+    // The first and the last year are choices like any other.
+    expect(changeYear(recent, "fromYear", 2006)).toEqual({
+      fromYear: 2006,
+      toYear: 2026,
+      fatalOnly: true,
+    });
+    expect(changeYear(recent, "toYear", 2020)).toEqual({
+      fromYear: 2006,
+      toYear: 2020,
+      fatalOnly: true,
+    });
     const filters = { fromYear: 2021, toYear: 2024, fatalOnly: true };
     expect(changeYear(filters, "fromYear", 2006)).toEqual({
       ...filters,
-      fromYear: null,
+      fromYear: 2006,
     });
     expect(changeYear(filters, "toYear", 2026)).toEqual({
       ...filters,
-      toYear: null,
+      toYear: 2026,
     });
     expect(changeYear({ ...filters, toYear: 2006 }, "fromYear", 2010)).toEqual({
-      fromYear: null,
+      fromYear: 2006,
       toYear: 2010,
       fatalOnly: true,
     });
+    for (const key of ["fromYear", "toYear"] as const) {
+      expect(changeYear(filters, key, null)).toEqual(recent);
+    }
   });
 
   it("shows supplied places and the assistant option and escapes their text", () => {
