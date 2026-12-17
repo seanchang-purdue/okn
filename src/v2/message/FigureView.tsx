@@ -1,6 +1,6 @@
 "use client";
 
-import { Fragment, type ComponentProps } from "react";
+import { Fragment, useState, type ComponentProps } from "react";
 import type { Figure, FigureSeries } from "../contracts";
 import { Icon } from "../Icon";
 import { Prose } from "./Prose";
@@ -274,6 +274,13 @@ function Lines({ labels, series, title }: Extract<Figure, { kind: "lines" }>) {
   );
 }
 
+/** A table longer than this opens on its first rows, with a button for the rest. */
+export const ROW_LIMIT = 10;
+
+export function shownRows<Row>(rows: Row[], expanded: boolean): Row[] {
+  return expanded || rows.length <= ROW_LIMIT ? rows : rows.slice(0, ROW_LIMIT);
+}
+
 function Table({
   figure,
   ...prose
@@ -281,6 +288,7 @@ function Table({
   figure: Extract<Figure, { kind: "table" }>;
 }) {
   const { columns, rows } = figure;
+  const [expanded, setExpanded] = useState(false);
   // Tract codes and years identify a row even when they look like measures.
   const alignment = columns.map((column, k) => {
     if (/^(tract|year)$/i.test(column)) return "";
@@ -307,7 +315,7 @@ function Table({
           </tr>
         </thead>
         <tbody>
-          {rows.map((row, i) => (
+          {shownRows(rows, expanded).map((row, i) => (
             <tr key={i}>
               {row.map((value, k) => (
                 <td key={k} className={alignment[k]}>
@@ -318,6 +326,19 @@ function Table({
           ))}
         </tbody>
       </table>
+      {rows.length > ROW_LIMIT && (
+        <button
+          type="button"
+          className="tbl-more"
+          aria-expanded={expanded}
+          onClick={() => setExpanded(!expanded)}
+        >
+          {expanded
+            ? `Show the first ${ROW_LIMIT} rows only`
+            : `Show all ${numbers.format(rows.length)} rows`}
+          <Icon name={expanded ? "up" : "down"} size={14} />
+        </button>
+      )}
     </div>
   );
 }

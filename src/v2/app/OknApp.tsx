@@ -17,6 +17,13 @@ import { mapActionActions } from "../../stores/mapActionStore";
 import { wsMapLoading, wsMapStatusMessage } from "../../stores/websocketStore";
 import { fetchHeatmapGeoJSON } from "../../utils/map/heatmap";
 import {
+  NO_FILTERS,
+  RECENT,
+  filtersAreActive,
+  incidentRequest,
+  periodOf,
+} from "./mapFilters";
+import {
   activateThread,
   connectionState,
   engine,
@@ -64,8 +71,6 @@ const newsreader = Newsreader({
   variable: "--font-newsreader",
 });
 
-const NO_FILTERS: FilterValues = { fatalOnly: false, fromYear: null, toYear: null };
-
 // One request for every city and every year exhausts the server's memory, so a
 // filtered load always names one city: the one nearest the centre of the view.
 const nearestCity = (lng: number, lat: number) =>
@@ -74,16 +79,6 @@ const nearestCity = (lng: number, lat: number) =>
       (c.center[0] - lng) ** 2 + (c.center[1] - lat) ** 2;
     return distance(city) < distance(best) ? city : best;
   }, CITIES[0]);
-
-const filtersAreActive = (filters: FilterValues) =>
-  filters.fatalOnly || filters.fromYear !== null || filters.toYear !== null;
-
-const periodOf = (filters: FilterValues) => {
-  if (filters.fromYear === null && filters.toYear === null) return "Last 3 years";
-  const from = filters.fromYear ?? filters.toYear;
-  const to = filters.toYear ?? filters.fromYear;
-  return from === to ? String(from) : `${from}–${to}`;
-};
 
 export default function OknApp() {
   const state = useStore(threadsStore);
@@ -193,43 +188,23 @@ export default function OknApp() {
     async (next: FilterValues) => {
       setFilters(next);
       if (!map) return;
-      if (!filtersAreActive(next)) {
-        setFilterNote(null);
-        setLoadingText("Loading the incident records…");
-        try {
-          const today = new Date();
-          const from = new Date(today);
-          from.setFullYear(today.getFullYear() - 3);
-          const day = (d: Date) => d.toISOString().slice(0, 10);
-          updateShootingData(
-            await fetchHeatmapGeoJSON({ start_date: day(from), end_date: day(today) })
-          );
-        } finally {
-          setLoadingText(null);
-        }
-        return;
-      }
       const centre = map.getCenter();
       const city = nearestCity(centre.lng, centre.lat);
-      const from = next.fromYear ?? next.toYear;
-      const to = next.toYear ?? next.fromYear;
-      setLoadingText(`Loading the incident records for ${city.name}…`);
+      const { query, label } = incidentRequest(next, city, new Date());
+      const place = query.source_city ? ` for ${city.name}` : "";
+      setLoadingText(`Loading the incident records${place}…`);
       try {
-        const data = await fetchHeatmapGeoJSON({
-          source_city: city.sourceCity,
-          ...(from !== null && to !== null
-            ? { start_date: `${from}-01-01`, end_date: `${to}-12-31` }
-            : { time_range: "all" as const }),
-          ...(next.fatalOnly ? { fatal_only: true } : {}),
-        });
+        const data = await fetchHeatmapGeoJSON(query);
         updateShootingData(data);
+        setFilterNote(
+          label === null
+            ? null
+            : { label, count: data.metadata?.count ?? data.features.length }
+        );
+      } catch (error) {
+        if (label === null) throw error;
         setFilterNote({
-          label: `${city.name} · ${periodOf(next)}${next.fatalOnly ? " · fatal only" : ""}`,
-          count: data.metadata?.count ?? data.features.length,
-        });
-      } catch {
-        setFilterNote({
-          label: `${city.name}: the filtered records did not load`,
+          label: `${query.source_city ? city.name : RECENT}: the filtered records did not load`,
           count: null,
         });
       } finally {
@@ -327,7 +302,7 @@ export default function OknApp() {
           <div className="bl">
             <Legend
               title="Incident density"
-              period={filterNote ? periodOf(filters) : "Last 3 years"}
+              period={filterNote ? periodOf(filters) : RECENT}
               count={filterNote?.count ?? null}
             />
           </div>
