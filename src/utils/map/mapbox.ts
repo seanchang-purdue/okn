@@ -1,4 +1,7 @@
 // src/utils/mapbox.ts
+import { createElement } from "react";
+import { flushSync } from "react-dom";
+import { createRoot } from "react-dom/client";
 import mapboxgl from "mapbox-gl";
 import type { GeoJSONFeature } from "mapbox-gl";
 import { sources, endpoints } from "../../config/mapbox/sources";
@@ -6,6 +9,8 @@ import { fetchHeatmapGeoJSON } from "./heatmap";
 import { layers } from "../../config/mapbox/layers";
 import type { WritableAtom } from "nanostores";
 import { formatCensusTractId } from "../census";
+import { IncidentCard } from "../../v2/stage/IncidentCard";
+import { readIncident } from "../../v2/stage/incident";
 import { getCommunityResourcesGeoJSON } from "../../services/communityResources";
 import { getBusinessesGeoJSON } from "../../services/businessService";
 import { DEFAULT_CITY } from "../../config/cities";
@@ -15,16 +20,6 @@ import type { BusinessProperties } from "../../types/business";
 
 interface CensusBlockProperties {
   geoid: string;
-}
-
-interface IncidentProperties {
-  datetime: string;
-  race: string;
-  sex: string;
-  age: string;
-  fatal: string;
-  census_tract: string;
-  len: number;
 }
 
 export const initializeMap = (container: HTMLDivElement, options: object) => {
@@ -188,10 +183,7 @@ export const setupMapEvents = (
 
     if (!coordinates) return;
 
-    new mapboxgl.Popup({ className: "shooting-popup text-black" })
-      .setLngLat([coordinates[0], coordinates[1]])
-      .setHTML(createPopupContent(feature.properties as IncidentProperties))
-      .addTo(map);
+    showIncidentCard(map, [coordinates[0], coordinates[1]], feature.properties);
   });
 
   // Census block click event
@@ -408,65 +400,38 @@ export const setBoundaryLayerVisibility = (
   });
 };
 
-const createPopupContent = (properties: IncidentProperties): string => {
-  const datetime = properties.datetime ? new Date(properties.datetime) : null;
-
-  return `
-    <div style="font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Arial, sans-serif; 
-                background: white;
-                border-radius: 6px;
-                box-shadow: 0 2px 12px rgba(0,0,0,0.15);
-                overflow: hidden;
-                width: 240px;
-                padding: 0;
-                margin: 0;">
-      <div style="background: #1e3a8a;
-                  color: white;
-                  padding: 10px 16px;
-                  font-size: 14px;
-                  font-weight: 600;
-                  border-bottom: 1px solid rgba(0,0,0,0.1);">
-        Shooting Incident Details
-      </div>
-      <div style="padding: 12px 16px;">
-        <table style="width: 100%; border-collapse: collapse; font-size: 13px;">
-          <tr style="border-bottom: 1px solid #f0f0f0;">
-            <td style="padding: 6px 0; color: #666; width: 35%;">Date</td>
-            <td style="padding: 6px 0; font-weight: 500;">${datetime?.toLocaleDateString() || "Unknown"}</td>
-          </tr>
-          <tr style="border-bottom: 1px solid #f0f0f0;">
-            <td style="padding: 6px 0; color: #666;">Time</td>
-            <td style="padding: 6px 0; font-weight: 500;">${
-              datetime?.toLocaleTimeString("en-US", {
-                hour: "2-digit",
-                minute: "2-digit",
-              }) || "Unknown"
-            }</td>
-          </tr>
-          <tr style="border-bottom: 1px solid #f0f0f0;">
-            <td style="padding: 6px 0; color: #666;">Race</td>
-            <td style="padding: 6px 0; font-weight: 500;">${properties.race || "Unknown"}</td>
-          </tr>
-          <tr style="border-bottom: 1px solid #f0f0f0;">
-            <td style="padding: 6px 0; color: #666;">Sex</td>
-            <td style="padding: 6px 0; font-weight: 500;">${properties.sex || "Unknown"}</td>
-          </tr>
-          <tr style="border-bottom: 1px solid #f0f0f0;">
-            <td style="padding: 6px 0; color: #666;">Age</td>
-            <td style="padding: 6px 0; font-weight: 500;">${properties.age ? parseInt(properties.age) : "Unknown"}</td>
-          </tr>
-          <tr style="border-bottom: 1px solid #f0f0f0;">
-            <td style="padding: 6px 0; color: #666;">Fatal</td>
-            <td style="padding: 6px 0; font-weight: 500; ${properties.fatal === "1.0" ? "color: #dc2626;" : "color: #059669;"}">${properties.fatal === "1.0" ? "Yes" : "No"}</td>
-          </tr>
-          <tr>
-            <td style="padding: 6px 0; color: #666;">Census Tract</td>
-            <td style="padding: 6px 0; font-weight: 500;">${formatCensusTractId(properties.census_tract) || "Unknown"}</td>
-          </tr>
-        </table>
-      </div>
-    </div>
-  `;
+/**
+ * Opens the card of one incident point. React draws the card, so a value of
+ * the data reaches the page as text, never as markup.
+ */
+const showIncidentCard = (
+  map: mapboxgl.Map,
+  at: [number, number],
+  properties: GeoJSONFeature["properties"]
+) => {
+  const popup = new mapboxgl.Popup({
+    className: "shooting-popup",
+    closeButton: false,
+    // A click on the map opens the card. Focus stays on the map, as before.
+    focusAfterOpen: false,
+    maxWidth: "none",
+    offset: 12,
+  });
+  const host = document.createElement("div");
+  const root = createRoot(host);
+  // Mapbox places the popup from the size of its content, so the card must
+  // be in the page before the popup is added.
+  flushSync(() =>
+    root.render(
+      createElement(IncidentCard, {
+        incident: readIncident(properties),
+        onClose: () => popup.remove(),
+      })
+    )
+  );
+  // The close button calls remove() from inside a React event of this root.
+  popup.on("close", () => setTimeout(() => root.unmount(), 0));
+  popup.setLngLat(at).setDOMContent(host).addTo(map);
 };
 
 const createCensusPopupContent = (

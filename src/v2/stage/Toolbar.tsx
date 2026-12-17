@@ -77,17 +77,24 @@ export function orderYears(filters: FilterValues): FilterValues {
     : filters;
 }
 
+/**
+ * A picked year sets both bounds, so the filter holds the years that the menu
+ * shows. No year (null) goes back to the last 3 years.
+ */
 export function changeYear(
   filters: FilterValues,
   key: "fromYear" | "toYear",
-  year: number
+  year: number | null
 ): FilterValues {
-  const { fromYear, toYear } = orderYears({ ...filters, [key]: year });
-  return {
+  if (year === null) {
+    return { fatalOnly: filters.fatalOnly, fromYear: null, toYear: null };
+  }
+  return orderYears({
     fatalOnly: filters.fatalOnly,
-    fromYear: fromYear === firstYear ? null : fromYear,
-    toYear: toYear === lastYear ? null : toYear,
-  };
+    fromYear: filters.fromYear ?? firstYear,
+    toYear: filters.toYear ?? lastYear,
+    [key]: year,
+  });
 }
 
 export function FiltersMenu({
@@ -105,19 +112,25 @@ export function FiltersMenu({
       <div className="menu-row">
         {(["fromYear", "toYear"] as const).map((key) => {
           const start = key === "fromYear";
-          const bound = start ? firstYear : lastYear;
+          // With no year chosen the map shows the last 3 years, up to today.
+          const recent = filters.fromYear === null && filters.toYear === null;
           return (
             <label key={key}>
               {start ? "From" : "To"}
               <select
                 className="input"
                 id={start ? "fy0" : "fy1"}
-                value={filters[key] ?? bound}
+                value={filters[key] ?? ""}
                 onChange={(event) => {
-                  const year = Number(event.currentTarget.value);
-                  onFilters(changeYear(filters, key, year));
+                  const { value } = event.currentTarget;
+                  onFilters(
+                    changeYear(filters, key, value === "" ? null : Number(value))
+                  );
                 }}
               >
+                {(start || recent) && (
+                  <option value="">{start ? "Last 3 years" : "Today"}</option>
+                )}
                 {years.map((year) => (
                   <option key={year} value={year}>
                     {year}
@@ -150,7 +163,7 @@ export function FiltersMenu({
           close?.();
         }}
       >
-        All years, all incidents
+        Last 3 years, all incidents
       </button>
     </>
   );
